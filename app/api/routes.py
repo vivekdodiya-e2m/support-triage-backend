@@ -366,7 +366,11 @@ def list_tickets(
     current_user: dict = Depends(require_roles("agent", "admin"))
 ):
 
-    query = db.query(Ticket)
+    query = (
+        db.query(Ticket, Customer)
+        .join(Conversation, Ticket.conversation_id == Conversation.id)
+        .join(Customer, Conversation.customer_id == Customer.id)
+    )
 
     if status:
         query = query.filter(
@@ -383,25 +387,58 @@ def list_tickets(
             Ticket.assigned_team == assigned_team
         )
 
-    tickets = query.order_by(
+    rows = query.order_by(
         Ticket.created_at.desc()
     ).all()
 
     return {
-        "total": len(tickets),
+        "total": len(rows),
         "tickets": [
             {
                 "id": ticket.id,
                 "ticket_number": ticket.ticket_number,
                 "conversation_id": ticket.conversation_id,
+                "customer_name": customer.name,
+                "customer_email": customer.email,
                 "assigned_team": ticket.assigned_team,
                 "priority": ticket.priority,
                 "status": ticket.status,
                 "summary": ticket.summary,
                 "created_at": ticket.created_at
             }
-            for ticket in tickets
+            for ticket, customer in rows
         ]
+    }
+
+
+@router.get("/handoffs")
+def list_handoffs(
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(require_roles("agent", "admin"))
+):
+    rows = (
+        db.query(Handoff, Customer)
+        .join(Conversation, Handoff.conversation_id == Conversation.id)
+        .join(Customer, Conversation.customer_id == Customer.id)
+        .order_by(Handoff.created_at.desc())
+        .all()
+    )
+
+    return {
+        "total": len(rows),
+        "handoffs": [
+            {
+                "id": handoff.id,
+                "conversation_id": handoff.conversation_id,
+                "customer_name": customer.name,
+                "from_agent": handoff.from_agent,
+                "to_agent": handoff.to_agent,
+                "reason": handoff.reason,
+                "summary": handoff.summary,
+                "created_at": handoff.created_at,
+            }
+            for handoff, customer in rows
+        ],
     }
 
 
