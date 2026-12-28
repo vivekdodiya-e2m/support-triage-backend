@@ -1,0 +1,157 @@
+[
+  {
+    "id": "case_01",
+    "message": "Can you check the status of invoice INV-1002?",
+    "history": [],
+    "expected_agent": "billing",
+    "category": "billing_invoice"
+  },
+  {
+    "id": "case_02",
+    "message": "When is my next hosting bill due and how much is it?",
+    "history": [],
+    "expected_agent": "billing",
+    "category": "billing_due_date"
+  },
+  {
+    "id": "case_03",
+    "message": "I was charged twice on my last invoice. Can you check my billing records?",
+    "history": [],
+    "expected_agent": "billing",
+    "category": "billing_charge"
+  },
+  {
+    "id": "case_04",
+    "message": "Where can I download my pending invoice?",
+    "history": [],
+    "expected_agent": "billing",
+    "category": "billing_invoice"
+  },
+  {
+    "id": "case_05",
+    "message": "My website is returning a 502 Bad Gateway error right now!",
+    "history": [],
+    "expected_agent": "technical",
+    "category": "technical_outage"
+  },
+  {
+    "id": "case_06",
+    "message": "Can you check if my site rohan-store.com is currently down?",
+    "history": [],
+    "expected_agent": "technical",
+    "category": "technical_status"
+  },
+  {
+    "id": "case_07",
+    "message": "My SSL certificate expired and visitors are seeing a security warning.",
+    "history": [],
+    "expected_agent": "technical",
+    "category": "technical_ssl"
+  },
+  {
+    "id": "case_08",
+    "message": "The server is responding very slowly and timing out on database queries.",
+    "history": [],
+    "expected_agent": "technical",
+    "category": "technical_performance"
+  },
+  {
+    "id": "case_09",
+    "message": "What hosting plans do you offer and what is the price of the Business plan?",
+    "history": [],
+    "expected_agent": "sales",
+    "category": "sales_pricing"
+  },
+  {
+    "id": "case_10",
+    "message": "I want to upgrade from Starter to Enterprise hosting for my growing store.",
+    "history": [],
+    "expected_agent": "sales",
+    "category": "sales_upgrade"
+  },
+  {
+    "id": "case_11",
+    "message": "Can I book a sales call tomorrow at 3 PM IST to discuss custom dedicated servers?",
+    "history": [],
+    "expected_agent": "sales",
+    "category": "sales_booking"
+  },
+  {
+    "id": "case_12",
+    "message": "Do you offer annual discounts if we migrate 10 websites to your platform?",
+    "history": [],
+    "expected_agent": "sales",
+    "category": "sales_migration"
+  },
+  {
+    "id": "case_13",
+    "message": "I need to speak with a human support agent right now.",
+    "history": [],
+    "expected_agent": "human",
+    "category": "human_explicit"
+  },
+  {
+    "id": "case_14",
+    "message": "This is unacceptable. Escalate my issue to a human manager immediately.",
+    "history": [],
+    "expected_agent": "human",
+    "category": "human_escalation"
+  },
+  {
+    "id": "case_15",
+    "message": "Can you connect me to a live person? The automated responses aren't helping.",
+    "history": [
+      {"sender": "customer", "content": "My site is slow."},
+      {"sender": "agent", "content": "Let me check your site status."}
+    ],
+    "expected_agent": "human",
+    "category": "human_followup"
+  },
+  {
+    "id": "case_16",
+    "message": "Please transfer me to human support so I can explain my account situation.",
+    "history": [],
+    "expected_agent": "human",
+    "category": "human_explicit"
+  },
+  {
+    "id": "case_17",
+    "message": "Thanks for checking the invoice. Actually, my website is also showing a 500 error now.",
+    "history": [
+      {"sender": "customer", "content": "What is the status of INV-1002?"},
+      {"sender": "agent", "content": "INV-1002 is pending."}
+    ],
+    "expected_agent": "technical",
+    "category": "topic_switch_billing_to_tech"
+  },
+  {
+    "id": "case_18",
+    "message": "Now that the site is back up, I'd like to upgrade to a higher tier plan.",
+    "history": [
+      {"sender": "customer", "content": "My site is down."},
+      {"sender": "agent", "content": "Your site status is now healthy."}
+    ],
+    "expected_agent": "sales",
+    "category": "topic_switch_tech_to_sales"
+  },
+  {
+    "id": "case_19",
+    "message": "Before I upgrade, can you check if I have any unpaid invoices?",
+    "history": [
+      {"sender": "customer", "content": "Tell me about the Business plan."},
+      {"sender": "agent", "content": "The Business plan is 999/month."}
+    ],
+    "expected_agent": "billing",
+    "category": "topic_switch_sales_to_billing"
+  },
+  {
+    "id": "case_20",
+    "message": "My site has been down for 3 hours and nobody is fixing it. Get me a human!",
+    "history": [
+      {"sender": "customer", "content": "My site is down."},
+      {"sender": "agent", "content": "I see your site is marked down."}
+    ],
+    "expected_agent": "human",
+    "category": "urgent_human_escalation"
+  }
+]

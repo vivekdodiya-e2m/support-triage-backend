@@ -112,33 +112,46 @@ def process_message(
     # 7. Handle human escalation
     if target_agent == "human":
 
-        ticket = Ticket(
-            ticket_number=f"TKT-{uuid4().hex[:8].upper()}",
-            conversation_id=conversation.id,
-            assigned_team="human_support",
-            priority=decision.priority,
-            status="open",
-            summary=(
-                f"Customer: {customer.name}\n"
-                f"Intent: {decision.intent}\n"
-                f"Reason: {decision.reason}\n"
-                f"Conversation history:\n"
-                + "\n".join(
-                    f"{item['sender']}: {item['content']}"
-                    for item in history
-                )
-                + f"\ncustomer: {message}"
+        existing_ticket = (
+            db.query(Ticket)
+            .filter_by(conversation_id=conversation.id, status="open")
+            .first()
+        )
+
+        if existing_ticket:
+            answer = (
+                f"Your request is already escalated to our human "
+                f"support team under ticket {existing_ticket.ticket_number}. "
+                f"Our team has your updated conversation history."
             )
-        )
+        else:
+            ticket = Ticket(
+                ticket_number=f"TKT-{uuid4().hex[:8].upper()}",
+                conversation_id=conversation.id,
+                assigned_team="human_support",
+                priority=decision.priority,
+                status="open",
+                summary=(
+                    f"Customer: {customer.name}\n"
+                    f"Intent: {decision.intent}\n"
+                    f"Reason: {decision.reason}\n"
+                    f"Conversation history:\n"
+                    + "\n".join(
+                        f"{item['sender']}: {item['content']}"
+                        for item in history
+                    )
+                    + f"\ncustomer: {message}"
+                )
+            )
 
-        db.add(ticket)
+            db.add(ticket)
 
-        answer = (
-            f"Your request has been escalated to our human "
-            f"support team. Your ticket reference is "
-            f"{ticket.ticket_number}. Our team can review "
-            f"your conversation history."
-        )
+            answer = (
+                f"Your request has been escalated to our human "
+                f"support team. Your ticket reference is "
+                f"{ticket.ticket_number}. Our team can review "
+                f"your conversation history."
+            )
 
     # 8. Dispatch to appropriate specialist
     elif target_agent == "billing":

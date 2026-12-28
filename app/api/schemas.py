@@ -1,6 +1,6 @@
 
 from pydantic import BaseModel, Field
-from typing import Optional
+from typing import Literal, Optional
 from datetime import datetime
 
 
@@ -57,3 +57,22 @@ class TicketResponse(BaseModel):
     status: str
     summary: str
     created_at: Optional[datetime] = None
+
+
+class TicketStatusUpdate(BaseModel):
+    status: Literal["open", "resolved"]
+
+
+class TicketAssignUpdate(BaseModel):
+    assigned_team: Literal[
+        "human_support",
+        "billing_team",
+        "tech_ops",
+        "sales_team"
+    ]
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str = Field(min_length=1)
+    role: Literal["customer", "agent", "admin"] = "customer"

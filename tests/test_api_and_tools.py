@@ -1,0 +1,168 @@
+from datetime import date
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.database import Base, get_db
+from app.main import app
+from app.models import Conversation, Customer, Invoice, Site, Ticket
+from app.schemas.agent import RouteDecision
+from app.services.orchestrator import process_message
+from app.tools.billing_tools import lookup_invoice
+from app.tools.technical_tools import check_site_status
+
+
+@pytest.fixture()
+def db_session():
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    Base.metadata.create_all(bind=engine)
+    db = TestingSessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+        Base.metadata.drop_all(bind=engine)
+
+
+@pytest.fixture()
+def client(db_session):
+    def override_get_db():
+        yield db_session
+
+    app.dependency_overrides[get_db] = override_get_db
+    with TestClient(app) as c:
+        yield c
+    app.dependency_overrides.clear()
+
+
+def test_customer_isolation_billing_and_technical(db_session):
+    c1 = Customer(name="Alice", email="alice@example.com", company="Alice Co")
+    c2 = Customer(name="Bob", email="bob@example.com", company="Bob Co")
+    db_session.add_all([c1, c2])
+    db_session.flush()
+
+    inv = Invoice(
+        customer_id=c1.id,
+        invoice_number="INV-9001",
+        amount=1500,
+        status="pending",
+        due_date=date(2027, 1, 15),
+    )
+    site = Site(
+        customer_id=c1.id,
+        domain="alice-shop.com",
+        url="https://alice-shop.com",
+        status="down",
+    )
+    db_session.add_all([inv, site])
+    db_session.commit()
+
+    # Owner can access their own records
+    assert len(lookup_invoice(db_session, c1.id, "INV-9001")["invoices"]) == 1
+    assert len(check_site_status(db_session, c1.id, "alice-shop.com")["sites"]) == 1
+
+    # Another customer cannot access c1's records
+    assert lookup_invoice(db_session, c2.id, "INV-9001")["invoices"] == []
+    assert check_site_status(db_session, c2.id, "alice-shop.com")["sites"] == []
+
+
+def test_ticket_status_and_assignment_endpoints(client, db_session):
+    c = Customer(name="Alice", email="alice@example.com", company="Alice Co")
+    db_session.add(c)
+    db_session.flush()
+
+    conv = Conversation(customer_id=c.id, current_agent="human", status="open", priority="high")
+    db_session.add(conv)
+    db_session.flush()
+
+    ticket = Ticket(
+        ticket_number="TKT-TEST0001",
+        conversation_id=conv.id,
+        assigned_team="human_support",
+        priority="high",
+        status="open",
+        summary="Test escalation",
+    )
+    db_session.add(ticket)
+    db_session.commit()
+
+    # Unauthenticated request -> 401
+    assert client.get("/api/tickets").status_code == 401
+
+    # Login as agent and admin
+    agent_res = client.post("/api/auth/login", json={"email": "agent@supportflow.test", "password": "secret", "role": "agent"})
+    assert agent_res.status_code == 200
+    agent_headers = {"Authorization": f"Bearer {agent_res.json()['access_token']}"}
+
+    admin_res = client.post("/api/auth/login", json={"email": "admin@supportflow.test", "password": "secret", "role": "admin"})
+    assert admin_res.status_code == 200
+    admin_headers = {"Authorization": f"Bearer {admin_res.json()['access_token']}"}
+
+    # Resolve ticket (agent allowed)
+    res = client.patch(f"/api/tickets/{ticket.id}/status", json={"status": "resolved"}, headers=agent_headers)
+    assert res.status_code == 200
+    assert res.json()["status"] == "resolved"
+    assert res.json()["resolved_at"] is not None
+
+    # Reopen ticket (agent allowed)
+    res = client.patch(f"/api/tickets/{ticket.id}/status", json={"status": "open"}, headers=agent_headers)
+    assert res.status_code == 200
+    assert res.json()["status"] == "open"
+    assert res.json()["resolved_at"] is None
+
+    # Invalid status
+    res = client.patch(f"/api/tickets/{ticket.id}/status", json={"status": "closed"}, headers=agent_headers)
+    assert res.status_code == 422
+
+    # Agent cannot assign ticket -> 403
+    res = client.patch(f"/api/tickets/{ticket.id}/assign", json={"assigned_team": "billing_team"}, headers=agent_headers)
+    assert res.status_code == 403
+
+    # Admin can assign ticket to billing_team
+    res = client.patch(f"/api/tickets/{ticket.id}/assign", json={"assigned_team": "billing_team"}, headers=admin_headers)
+    assert res.status_code == 200
+    assert res.json()["assigned_team"] == "billing_team"
+
+    # Invalid team
+    res = client.patch(f"/api/tickets/{ticket.id}/assign", json={"assigned_team": "unknown_team"}, headers=admin_headers)
+    assert res.status_code == 422
+
+    # Filter tickets
+    res = client.get("/api/tickets", params={"assigned_team": "billing_team", "priority": "high"}, headers=agent_headers)
+    assert res.status_code == 200
+    assert res.json()["total"] == 1
+
+    # Missing ticket -> 404
+    assert client.patch("/api/tickets/99999/status", json={"status": "resolved"}, headers=agent_headers).status_code == 404
+    assert client.patch("/api/tickets/99999/assign", json={"assigned_team": "tech_ops"}, headers=admin_headers).status_code == 404
+
+
+def test_duplicate_open_ticket_protection(db_session):
+    c = Customer(name="Alice", email="alice@example.com", company="Alice Co")
+    db_session.add(c)
+    db_session.commit()
+
+    human_decision = RouteDecision(
+        target_agent="human",
+        intent="human_escalation",
+        confidence=0.99,
+        priority="high",
+        reason="Customer requested human agent",
+    )
+
+    with patch("app.services.orchestrator.route_conversation", return_value=human_decision):
+        r1 = process_message(db_session, c.id, "Connect me to a human")
+        r2 = process_message(db_session, c.id, "Still waiting for a human!", conversation_id=r1["conversation_id"])
+
+    tickets = db_session.query(Ticket).filter_by(conversation_id=r1["conversation_id"]).all()
+    assert len(tickets) == 1
+    assert tickets[0].ticket_number in r2["response"]

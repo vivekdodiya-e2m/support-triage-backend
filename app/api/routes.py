@@ -1,4 +1,5 @@
 
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import SQLAlchemyError
@@ -16,7 +17,16 @@ from app.models import (
 from app.api.schemas import (
     ConversationCreate,
     MessageCreate,
-    AgentResponseSchema
+    AgentResponseSchema,
+    TicketStatusUpdate,
+    TicketAssignUpdate,
+    LoginRequest
+)
+
+from app.services.auth import (
+    create_access_token,
+    get_current_user,
+    require_roles
 )
 
 from app.services.orchestrator import process_message
@@ -26,14 +36,66 @@ router = APIRouter(prefix="/api", tags=["Support API"])
 
 
 # --------------------------------------------------
+# 0. AUTHENTICATION
+# --------------------------------------------------
+
+@router.post("/auth/login")
+def login(
+    payload: LoginRequest,
+    db: Session = Depends(get_db)
+):
+    if payload.role == "customer":
+        customer = db.query(Customer).filter_by(email=payload.email).first()
+        if not customer:
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid customer credentials"
+            )
+        token_data = {
+            "sub": str(customer.id),
+            "role": "customer",
+            "customer_id": customer.id,
+            "name": customer.name,
+        }
+    else:
+        token_data = {
+            "sub": payload.email,
+            "role": payload.role,
+            "customer_id": None,
+            "name": payload.email.split("@")[0],
+        }
+
+    access_token = create_access_token(token_data)
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        **token_data,
+    }
+
+
+@router.get("/auth/me")
+def get_me(current_user: dict = Depends(get_current_user)):
+    return current_user
+
+
+# --------------------------------------------------
 # 1. CREATE CONVERSATION
 # --------------------------------------------------
 
 @router.post("/conversations")
 def create_conversation(
     payload: ConversationCreate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(require_roles("customer", "agent", "admin"))
 ):
+    if (
+        current_user["role"] == "customer"
+        and payload.customer_id != current_user.get("customer_id")
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Customers can only create their own conversations"
+        )
 
     customer = db.query(Customer).filter_by(
         id=payload.customer_id
@@ -82,7 +144,8 @@ def create_conversation(
 @router.get("/conversations")
 def list_conversations(
     status: str | None = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(require_roles("agent", "admin"))
 ):
     query = (
         db.query(Conversation, Customer)
@@ -125,7 +188,8 @@ def list_conversations(
 def send_message(
     conversation_id: int,
     payload: MessageCreate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(require_roles("customer", "agent", "admin"))
 ):
 
     conversation = db.query(Conversation).filter_by(
@@ -136,6 +200,15 @@ def send_message(
         raise HTTPException(
             status_code=404,
             detail="Conversation not found"
+        )
+
+    if (
+        current_user["role"] == "customer"
+        and conversation.customer_id != current_user.get("customer_id")
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Customers can only access their own conversations"
         )
 
     if conversation.status != "open":
@@ -205,7 +278,8 @@ def get_conversation(
 @router.get("/conversations/{conversation_id}/timeline")
 def get_conversation_timeline(
     conversation_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(require_roles("customer", "agent", "admin"))
 ):
 
     conversation = db.query(Conversation).filter_by(
@@ -216,6 +290,15 @@ def get_conversation_timeline(
         raise HTTPException(
             status_code=404,
             detail="Conversation not found"
+        )
+
+    if (
+        current_user["role"] == "customer"
+        and conversation.customer_id != current_user.get("customer_id")
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Customers can only access their own conversations"
         )
 
     messages = db.query(Message).filter_by(
@@ -277,7 +360,10 @@ def get_conversation_timeline(
 @router.get("/tickets")
 def list_tickets(
     status: str | None = None,
-    db: Session = Depends(get_db)
+    priority: str | None = None,
+    assigned_team: str | None = None,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(require_roles("agent", "admin"))
 ):
 
     query = db.query(Ticket)
@@ -285,6 +371,16 @@ def list_tickets(
     if status:
         query = query.filter(
             Ticket.status == status
+        )
+
+    if priority:
+        query = query.filter(
+            Ticket.priority == priority
+        )
+
+    if assigned_team:
+        query = query.filter(
+            Ticket.assigned_team == assigned_team
         )
 
     tickets = query.order_by(
@@ -307,3 +403,94 @@ def list_tickets(
             for ticket in tickets
         ]
     }
+
+
+# --------------------------------------------------
+# 6. UPDATE TICKET STATUS
+# --------------------------------------------------
+
+@router.patch("/tickets/{ticket_id}/status")
+def update_ticket_status(
+    ticket_id: int,
+    payload: TicketStatusUpdate,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(require_roles("agent", "admin"))
+):
+    ticket = db.query(Ticket).filter_by(id=ticket_id).first()
+
+    if not ticket:
+        raise HTTPException(
+            status_code=404,
+            detail="Ticket not found"
+        )
+
+    ticket.status = payload.status
+    ticket.resolved_at = (
+        datetime.now(timezone.utc)
+        if payload.status == "resolved"
+        else None
+    )
+
+    try:
+        db.commit()
+        db.refresh(ticket)
+        return {
+            "id": ticket.id,
+            "ticket_number": ticket.ticket_number,
+            "conversation_id": ticket.conversation_id,
+            "assigned_team": ticket.assigned_team,
+            "priority": ticket.priority,
+            "status": ticket.status,
+            "summary": ticket.summary,
+            "created_at": ticket.created_at,
+            "resolved_at": ticket.resolved_at
+        }
+    except SQLAlchemyError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Could not update ticket status"
+        ) from error
+
+
+# --------------------------------------------------
+# 7. ASSIGN TICKET TO TEAM
+# --------------------------------------------------
+
+@router.patch("/tickets/{ticket_id}/assign")
+def assign_ticket(
+    ticket_id: int,
+    payload: TicketAssignUpdate,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(require_roles("admin"))
+):
+    ticket = db.query(Ticket).filter_by(id=ticket_id).first()
+
+    if not ticket:
+        raise HTTPException(
+            status_code=404,
+            detail="Ticket not found"
+        )
+
+    ticket.assigned_team = payload.assigned_team
+
+    try:
+        db.commit()
+        db.refresh(ticket)
+        return {
+            "id": ticket.id,
+            "ticket_number": ticket.ticket_number,
+            "conversation_id": ticket.conversation_id,
+            "assigned_team": ticket.assigned_team,
+            "priority": ticket.priority,
+            "status": ticket.status,
+            "summary": ticket.summary,
+            "created_at": ticket.created_at,
+            "resolved_at": ticket.resolved_at
+        }
+    except SQLAlchemyError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Could not assign ticket"
+        ) from error
