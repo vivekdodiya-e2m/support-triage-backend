@@ -1,11 +1,14 @@
 
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
-from app.api.routes import router as support_router
 
 from app.database import engine
+from app.api.routes import router as support_router
 
+
+# 1. Create FastAPI application FIRST
 app = FastAPI(
     title="Support Triage API",
     description="Multi-agent AI support platform",
@@ -13,6 +16,20 @@ app = FastAPI(
 )
 
 
+# 2. Configure CORS AFTER creating app
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# 3. Existing health endpoints
 @app.get("/")
 def home():
     return {
@@ -47,4 +64,5 @@ def database_health():
         ) from error
 
 
+# 4. Register API routes LAST
 app.include_router(support_router)

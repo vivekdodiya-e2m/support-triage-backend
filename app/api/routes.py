@@ -74,6 +74,46 @@ def create_conversation(
         ) from error
 
 
+
+# --------------------------------------------------
+# 2. LIST ALL CONVERSATIONS
+# --------------------------------------------------
+
+@router.get("/conversations")
+def list_conversations(
+    status: str | None = None,
+    db: Session = Depends(get_db)
+):
+    query = (
+        db.query(Conversation, Customer)
+        .join(Customer, Conversation.customer_id == Customer.id)
+    )
+
+    if status:
+        query = query.filter(Conversation.status == status)
+
+    conversations = query.order_by(
+        Conversation.created_at.desc()
+    ).all()
+
+    return {
+        "total": len(conversations),
+        "conversations": [
+            {
+                "conversation_id": conversation.id,
+                "customer_id": customer.id,
+                "customer_name": customer.name,
+                "current_agent": conversation.current_agent,
+                "status": conversation.status,
+                "priority": conversation.priority,
+                "created_at": conversation.created_at
+            }
+            for conversation, customer in conversations
+        ]
+    }
+
+
+
 # --------------------------------------------------
 # 2. SEND CUSTOMER MESSAGE
 # --------------------------------------------------
