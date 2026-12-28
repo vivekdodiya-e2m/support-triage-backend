@@ -76,3 +76,11 @@ class LoginRequest(BaseModel):
     email: str
     password: str = Field(min_length=1)
     role: Literal["customer", "agent", "admin"] = "customer"
+
+
+class SignupRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    email: str = Field(min_length=3, max_length=160)
+    company: str = Field(default="Individual", max_length=160)
+    phone: Optional[str] = None
+    password: str = Field(min_length=1)

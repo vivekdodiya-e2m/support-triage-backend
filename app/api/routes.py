@@ -20,7 +20,8 @@ from app.api.schemas import (
     AgentResponseSchema,
     TicketStatusUpdate,
     TicketAssignUpdate,
-    LoginRequest
+    LoginRequest,
+    SignupRequest
 )
 
 from app.services.auth import (
@@ -38,6 +39,50 @@ router = APIRouter(prefix="/api", tags=["Support API"])
 # --------------------------------------------------
 # 0. AUTHENTICATION
 # --------------------------------------------------
+
+@router.post("/auth/signup")
+def signup(
+    payload: SignupRequest,
+    db: Session = Depends(get_db)
+):
+    existing = db.query(Customer).filter_by(email=payload.email).first()
+    if existing:
+        raise HTTPException(
+            status_code=409,
+            detail="An account with this email already exists"
+        )
+
+    customer = Customer(
+        name=payload.name,
+        email=payload.email,
+        company=payload.company,
+        phone=payload.phone,
+    )
+
+    try:
+        db.add(customer)
+        db.commit()
+        db.refresh(customer)
+    except SQLAlchemyError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Could not create customer account"
+        ) from error
+
+    token_data = {
+        "sub": str(customer.id),
+        "role": "customer",
+        "customer_id": customer.id,
+        "name": customer.name,
+    }
+    access_token = create_access_token(token_data)
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        **token_data,
+    }
+
 
 @router.post("/auth/login")
 def login(
