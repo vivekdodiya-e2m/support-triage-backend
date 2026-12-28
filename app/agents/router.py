@@ -40,13 +40,18 @@ AVAILABLE AGENTS:
 
 4. human
    - Explicit requests for human support
+   - Explicit requests to create, open, raise, file, log, or submit
+     a support ticket (including typos like "tickett" or follow-ups
+     such as "create a ticket for this")
    - Issues requiring human intervention
    - Sensitive or unresolved disputes
 
 ROUTING RULES:
 
 - Consider the entire conversation, not just isolated keywords.
-- If the customer explicitly requests a human, select human.
+- If the customer explicitly requests a human OR asks to create,
+  open, raise, file, log, or submit a support ticket, ALWAYS select
+  human — even when referring to a billing, technical, or sales issue.
 - If a conversation changes topic, route according to the
   customer's latest unresolved request.
 - Do not route based on greetings alone.

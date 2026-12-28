@@ -12,10 +12,10 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
 from app.main import app
-from app.models import Conversation, Customer, Invoice, Site, Ticket
+from app.models import Conversation, Customer, Handoff, Invoice, Site, Ticket
 from app.schemas.agent import RouteDecision
 from app.services.groq_client import LLMServiceBusyError, call_chat_completion
-from app.services.orchestrator import process_message
+from app.services.orchestrator import _is_ticket_request, process_message
 from app.tools.billing_tools import lookup_invoice
 from app.tools.technical_tools import check_site_status
 
@@ -229,3 +229,49 @@ def test_send_message_returns_429_with_retry_after_when_llm_busy(client, db_sess
     assert res.status_code == 429
     assert res.headers.get("retry-after") == "4"
     assert "busy" in res.json()["detail"].lower()
+
+
+def test_ticket_request_creates_real_ticket_immediately(db_session):
+    c = Customer(name="Aarav", email="aarav@example.com", company="Aarav Co")
+    db_session.add(c)
+    db_session.flush()
+    conv = Conversation(
+        customer_id=c.id,
+        current_agent="technical",
+        status="open",
+        priority="urgent",
+    )
+    db_session.add(conv)
+    db_session.commit()
+
+    with patch("app.services.orchestrator.route_conversation") as mock_route:
+        r1 = process_message(db_session, c.id, "create tickett for this", conversation_id=conv.id)
+        r2 = process_message(db_session, c.id, "open a ticket please", conversation_id=conv.id)
+
+    mock_route.assert_not_called()
+
+    tickets = db_session.query(Ticket).filter_by(conversation_id=conv.id).all()
+    assert len(tickets) == 1
+    assert tickets[0].assigned_team == "tech_ops"
+    assert tickets[0].priority == "urgent"
+    assert tickets[0].ticket_number in r1["response"]
+    assert tickets[0].ticket_number in r2["response"]
+    assert r1["agent"] == "human"
+    assert r1["intent"] == "ticket_request"
+
+    handoffs = db_session.query(Handoff).filter_by(conversation_id=conv.id).all()
+    assert len(handoffs) == 1
+    assert handoffs[0].from_agent == "technical"
+    assert handoffs[0].to_agent == "human"
+
+
+def test_ticket_request_matcher_precision():
+    assert _is_ticket_request("create tickett for this") is True
+    assert _is_ticket_request("open a support ticket please") is True
+    assert _is_ticket_request("my site is not working, create a ticket") is True
+    assert _is_ticket_request("I need a ticket") is True
+    assert _is_ticket_request("what is my ticket status?") is False
+    assert _is_ticket_request("don't create a ticket") is False
+    assert _is_ticket_request("do not open a support ticket") is False
+    assert _is_ticket_request("no ticket needed") is False
+    assert _is_ticket_request("close my ticket") is False

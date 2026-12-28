@@ -23,9 +23,37 @@ GREETING_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+TICKET_NEGATION_PATTERN = re.compile(
+    r"\b(?:don'?t|do\s+not|did\s+not|didn'?t|never|no\s+need\s+to|without)\s+"
+    r"(?:\w+\s+){0,2}(?:create|open|raise|file|log|submit|make|generate|want|need|register)?\s*"
+    r"(?:a\s+|an\s+|any\s+|support\s+)?(?:ticke?t+s?|tikets?|tkt)\b"
+    r"|\bno\s+(?:support\s+)?(?:ticke?t+s?|tikets?|tkt)\b",
+    re.IGNORECASE,
+)
+
+TICKET_REQUEST_PATTERN = re.compile(
+    r"\b(?:create|open|raise|file|log|submit|make|generate|start|register)\b"
+    r"(?:\s+\w+){0,3}\s+(?:ticke?t+s?|tikets?|tkt)\b"
+    r"|\b(?:want|need|give\s+me|send\s+me)\s+(?:a\s+|an\s+|me\s+a\s+)?(?:support\s+)?(?:ticke?t+s?|tikets?|tkt)\b",
+    re.IGNORECASE,
+)
+
+TEAM_BY_AGENT = {
+    "billing": "billing_team",
+    "technical": "tech_ops",
+    "sales": "sales_team",
+}
+
 
 def _is_greeting(text: str) -> bool:
     return bool(GREETING_PATTERN.match(text.strip()))
+
+
+def _is_ticket_request(text: str) -> bool:
+    cleaned = text.strip()
+    if TICKET_NEGATION_PATTERN.search(cleaned):
+        return False
+    return bool(TICKET_REQUEST_PATTERN.search(cleaned))
 
 
 def process_message(
@@ -126,6 +154,98 @@ def process_message(
         }
 
     try:
+        # Fast-path for explicit ticket-creation requests so they immediately
+        # create a real persisted ticket and return its TKT-* ID without
+        # risking router misclassification or specialist hallucination.
+        if _is_ticket_request(message):
+            previous_agent = conversation.current_agent
+            assigned_team = TEAM_BY_AGENT.get(previous_agent, "human_support")
+            ticket_priority = (
+                "urgent" if conversation.priority == "urgent" else "high"
+            )
+            reason = "Customer explicitly requested a support ticket."
+
+            conversation.priority = ticket_priority
+
+            if previous_agent != "human":
+                db.add(Handoff(
+                    conversation_id=conversation.id,
+                    from_agent=previous_agent,
+                    to_agent="human",
+                    reason=reason,
+                    summary=(
+                        f"Customer: {customer.name}. "
+                        f"Previous agent: {previous_agent}. "
+                        f"New intent: ticket_request. "
+                        f"Reason: {reason} "
+                        f"Latest message: {message}"
+                    )
+                ))
+
+            conversation.current_agent = "human"
+
+            existing_ticket = (
+                db.query(Ticket)
+                .filter_by(conversation_id=conversation.id, status="open")
+                .first()
+            )
+
+            if existing_ticket:
+                answer = (
+                    f"Your request is already escalated to our human "
+                    f"support team under ticket {existing_ticket.ticket_number} "
+                    f"(assigned to {existing_ticket.assigned_team}). "
+                    f"Our team has your updated conversation history."
+                )
+            else:
+                ticket = Ticket(
+                    ticket_number=f"TKT-{uuid4().hex[:8].upper()}",
+                    conversation_id=conversation.id,
+                    assigned_team=assigned_team,
+                    priority=ticket_priority,
+                    status="open",
+                    summary=(
+                        f"Customer: {customer.name}\n"
+                        f"Intent: ticket_request\n"
+                        f"Reason: {reason}\n"
+                        f"Conversation history:\n"
+                        + "\n".join(
+                            f"{item['sender']}: {item['content']}"
+                            for item in history
+                        )
+                        + f"\ncustomer: {message}"
+                    )
+                )
+
+                db.add(ticket)
+
+                answer = (
+                    f"Your support ticket has been created and assigned to "
+                    f"{assigned_team}. Your ticket reference is "
+                    f"{ticket.ticket_number}. Our team will review your "
+                    f"conversation history and follow up shortly."
+                )
+
+            db.add(Message(
+                conversation_id=conversation.id,
+                sender_type="human",
+                sender_name="human",
+                content=answer
+            ))
+
+            db.commit()
+            db.refresh(conversation)
+
+            return {
+                "conversation_id": conversation.id,
+                "customer": customer.name,
+                "agent": "human",
+                "intent": "ticket_request",
+                "confidence": 1.0,
+                "priority": conversation.priority,
+                "response": answer
+            }
+
         # 5. Ask router to classify the conversation
         decision = route_conversation(
             message=message,
