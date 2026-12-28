@@ -4,7 +4,7 @@ import json
 from sqlalchemy.orm import Session
 
 from app.tools.billing_tools import lookup_invoice
-from app.services.groq_client import groq_client, GROQ_MODEL
+from app.services.groq_client import call_chat_completion
 
 
 BILLING_SYSTEM_PROMPT = """
@@ -49,8 +49,7 @@ def billing_agent(
     )
 
     # Step 2: Give retrieved data to Groq
-    response = groq_client.chat.completions.create(
-        model=GROQ_MODEL,
+    answer = call_chat_completion(
         messages=[
             {
                 "role": "system",
@@ -67,7 +66,5 @@ def billing_agent(
         temperature=0.2,
         max_completion_tokens=300
     )
-
-    answer = response.choices[0].message.content
 
     return answer or "I couldn't generate a billing response."

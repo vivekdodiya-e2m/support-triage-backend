@@ -30,6 +30,7 @@ from app.services.auth import (
     require_roles
 )
 
+from app.services.groq_client import LLMServiceBusyError
 from app.services.orchestrator import process_message
 
 
@@ -272,7 +273,16 @@ def send_message(
 
         return result
 
+    except LLMServiceBusyError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=error.status_code,
+            detail=error.message,
+            headers={"Retry-After": str(error.retry_after)}
+        ) from error
+
     except ValueError as error:
+        db.rollback()
         raise HTTPException(
             status_code=400,
             detail=str(error)
@@ -283,6 +293,13 @@ def send_message(
         raise HTTPException(
             status_code=500,
             detail="Database operation failed"
+        ) from error
+
+    except Exception as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to process message right now. Please try again."
         ) from error
 
 

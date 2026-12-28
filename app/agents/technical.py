@@ -4,7 +4,7 @@ import json
 from sqlalchemy.orm import Session
 
 from app.tools.technical_tools import check_site_status
-from app.services.groq_client import groq_client, GROQ_MODEL
+from app.services.groq_client import call_chat_completion
 
 
 TECHNICAL_SYSTEM_PROMPT = """
@@ -48,8 +48,7 @@ def technical_agent(
     )
 
     # Ask Groq to explain the retrieved information
-    response = groq_client.chat.completions.create(
-        model=GROQ_MODEL,
+    answer = call_chat_completion(
         messages=[
             {
                 "role": "system",
@@ -66,7 +65,5 @@ def technical_agent(
         temperature=0.2,
         max_completion_tokens=300
     )
-
-    answer = response.choices[0].message.content
 
     return answer or "I couldn't generate a technical response."

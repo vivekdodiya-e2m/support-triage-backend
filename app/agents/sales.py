@@ -4,7 +4,7 @@ from datetime import datetime
 
 from sqlalchemy.orm import Session
 
-from app.services.groq_client import groq_client, GROQ_MODEL
+from app.services.groq_client import call_chat_completion
 from app.tools.sales_tools import (
     get_hosting_plans,
     book_sales_call
@@ -65,8 +65,7 @@ def sales_agent(
         )
 
     # Send trusted tool results to Groq
-    response = groq_client.chat.completions.create(
-        model=GROQ_MODEL,
+    answer = call_chat_completion(
         messages=[
             {
                 "role": "system",
@@ -84,8 +83,6 @@ def sales_agent(
         temperature=0.2,
         max_completion_tokens=400
     )
-
-    answer = response.choices[0].message.content
 
     return {
         "agent": "sales",

@@ -1,8 +1,11 @@
 from datetime import date
+from types import SimpleNamespace
 from unittest.mock import patch
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+from groq import RateLimitError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -11,6 +14,7 @@ from app.database import Base, get_db
 from app.main import app
 from app.models import Conversation, Customer, Invoice, Site, Ticket
 from app.schemas.agent import RouteDecision
+from app.services.groq_client import LLMServiceBusyError, call_chat_completion
 from app.services.orchestrator import process_message
 from app.tools.billing_tools import lookup_invoice
 from app.tools.technical_tools import check_site_status
@@ -166,3 +170,62 @@ def test_duplicate_open_ticket_protection(db_session):
     tickets = db_session.query(Ticket).filter_by(conversation_id=r1["conversation_id"]).all()
     assert len(tickets) == 1
     assert tickets[0].ticket_number in r2["response"]
+
+
+def test_greeting_skips_llm_and_avoids_human_escalation(db_session):
+    c = Customer(name="Alice", email="alice@example.com", company="Alice Co")
+    db_session.add(c)
+    db_session.commit()
+
+    with patch("app.services.orchestrator.route_conversation") as mock_route:
+        result = process_message(db_session, c.id, "hiiii")
+
+    mock_route.assert_not_called()
+    assert result["agent"] == "assistant"
+    assert db_session.query(Ticket).filter_by(conversation_id=result["conversation_id"]).count() == 0
+
+
+def test_call_chat_completion_retries_on_rate_limit():
+    req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    resp = httpx.Response(429, headers={"retry-after": "1"}, request=req)
+    rate_err = RateLimitError("Rate limit exceeded", response=resp, body=None)
+    ok_resp = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="Recovered response"))]
+    )
+
+    with (
+        patch("app.services.groq_client.groq_client.chat.completions.create", side_effect=[rate_err, ok_resp]) as mock_create,
+        patch("app.services.groq_client.time.sleep") as mock_sleep,
+    ):
+        output = call_chat_completion([{"role": "user", "content": "hi"}], max_attempts=3)
+
+    assert output == "Recovered response"
+    assert mock_create.call_count == 2
+    mock_sleep.assert_called_once_with(1.0)
+
+
+def test_send_message_returns_429_with_retry_after_when_llm_busy(client, db_session):
+    c = Customer(name="Alice", email="alice@example.com", company="Alice Co")
+    db_session.add(c)
+    db_session.flush()
+    conv = Conversation(customer_id=c.id, current_agent="router", status="open", priority="normal")
+    db_session.add(conv)
+    db_session.commit()
+
+    login_res = client.post(
+        "/api/auth/login",
+        json={"email": "alice@example.com", "password": "secret", "role": "customer"},
+    )
+    headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+
+    busy_err = LLMServiceBusyError("AI support is busy. Please wait 4s.", retry_after=4, status_code=429)
+    with patch("app.services.orchestrator.route_conversation", side_effect=busy_err):
+        res = client.post(
+            f"/api/conversations/{conv.id}/messages",
+            json={"content": "Check my invoice INV-1001"},
+            headers=headers,
+        )
+
+    assert res.status_code == 429
+    assert res.headers.get("retry-after") == "4"
+    assert "busy" in res.json()["detail"].lower()

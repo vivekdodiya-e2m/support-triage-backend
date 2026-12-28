@@ -3,10 +3,7 @@ import json
 
 from pydantic import ValidationError
 
-from app.services.groq_client import (
-    groq_client,
-    GROQ_MODEL
-)
+from app.services.groq_client import call_chat_completion
 
 from app.schemas.agent import RouteDecision
 
@@ -91,8 +88,7 @@ def route_conversation(
         "conversation_history": history
     }
 
-    response = groq_client.chat.completions.create(
-        model=GROQ_MODEL,
+    raw_response = call_chat_completion(
         messages=[
             {
                 "role": "system",
@@ -107,8 +103,6 @@ def route_conversation(
         temperature=0.1,
         max_completion_tokens=400
     )
-
-    raw_response = response.choices[0].message.content
 
     if not raw_response:
         raise ValueError("Router received an empty LLM response")

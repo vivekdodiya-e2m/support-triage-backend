@@ -1,4 +1,5 @@
 
+import re
 from uuid import uuid4
 
 from sqlalchemy.orm import Session
@@ -15,6 +16,16 @@ from app.agents.router import route_conversation
 from app.agents.billing import billing_agent
 from app.agents.technical import technical_agent
 from app.agents.sales import sales_agent
+
+
+GREETING_PATTERN = re.compile(
+    r"^\s*(?:h+i+|h+e+y+|h+e+l+l+o+|yo+|sup|good\s+(?:morning|afternoon|evening)|thanks?(?:\s+you)?|thank\s+you|ok+a*y*|bye+)[\s!.?]*$",
+    re.IGNORECASE,
+)
+
+
+def _is_greeting(text: str) -> bool:
+    return bool(GREETING_PATTERN.match(text.strip()))
 
 
 def process_message(
@@ -77,132 +88,173 @@ def process_message(
         content=message
     ))
 
-    # 5. Ask router to classify the conversation
-    decision = route_conversation(
-        message=message,
-        conversation_history=history
-    )
+    # Fast-path for pure greetings so they never create bogus human tickets
+    # or waste LLM rate-limit quota.
+    if _is_greeting(message):
+        lower = message.strip().lower()
+        if lower.startswith(("thank", "ok", "bye")):
+            answer = (
+                "You're welcome! Let me know if you need any help with "
+                "billing, technical issues, or hosting plans."
+            )
+            intent = "acknowledgement"
+        else:
+            answer = (
+                f"Hi {customer.name}! How can I help you today? "
+                "I can assist with billing/invoices, website technical issues, "
+                "or hosting plans & upgrades."
+            )
+            intent = "greeting"
 
-    target_agent = decision.target_agent
-    previous_agent = conversation.current_agent
+        db.add(Message(
+            conversation_id=conversation.id,
+            sender_type="agent",
+            sender_name="assistant",
+            content=answer
+        ))
+        db.commit()
+        db.refresh(conversation)
 
-    conversation.priority = decision.priority
+        return {
+            "conversation_id": conversation.id,
+            "customer": customer.name,
+            "agent": "assistant",
+            "intent": intent,
+            "confidence": 1.0,
+            "priority": conversation.priority,
+            "response": answer
+        }
 
-    # 6. Record handoff when agent changes
-    if target_agent != previous_agent:
-
-        summary = (
-            f"Customer: {customer.name}. "
-            f"Previous agent: {previous_agent}. "
-            f"New intent: {decision.intent}. "
-            f"Reason: {decision.reason}. "
-            f"Latest message: {message}"
+    try:
+        # 5. Ask router to classify the conversation
+        decision = route_conversation(
+            message=message,
+            conversation_history=history
         )
 
-        db.add(Handoff(
+        target_agent = decision.target_agent
+        previous_agent = conversation.current_agent
+
+        conversation.priority = decision.priority
+
+        # 6. Record handoff when agent changes
+        if target_agent != previous_agent:
+
+            summary = (
+                f"Customer: {customer.name}. "
+                f"Previous agent: {previous_agent}. "
+                f"New intent: {decision.intent}. "
+                f"Reason: {decision.reason}. "
+                f"Latest message: {message}"
+            )
+
+            db.add(Handoff(
+                conversation_id=conversation.id,
+                from_agent=previous_agent,
+                to_agent=target_agent,
+                reason=decision.reason,
+                summary=summary
+            ))
+
+        conversation.current_agent = target_agent
+
+        # 7. Handle human escalation
+        if target_agent == "human":
+
+            existing_ticket = (
+                db.query(Ticket)
+                .filter_by(conversation_id=conversation.id, status="open")
+                .first()
+            )
+
+            if existing_ticket:
+                answer = (
+                    f"Your request is already escalated to our human "
+                    f"support team under ticket {existing_ticket.ticket_number}. "
+                    f"Our team has your updated conversation history."
+                )
+            else:
+                ticket = Ticket(
+                    ticket_number=f"TKT-{uuid4().hex[:8].upper()}",
+                    conversation_id=conversation.id,
+                    assigned_team="human_support",
+                    priority=decision.priority,
+                    status="open",
+                    summary=(
+                        f"Customer: {customer.name}\n"
+                        f"Intent: {decision.intent}\n"
+                        f"Reason: {decision.reason}\n"
+                        f"Conversation history:\n"
+                        + "\n".join(
+                            f"{item['sender']}: {item['content']}"
+                            for item in history
+                        )
+                        + f"\ncustomer: {message}"
+                    )
+                )
+
+                db.add(ticket)
+
+                answer = (
+                    f"Your request has been escalated to our human "
+                    f"support team. Your ticket reference is "
+                    f"{ticket.ticket_number}. Our team can review "
+                    f"your conversation history."
+                )
+
+        # 8. Dispatch to appropriate specialist
+        elif target_agent == "billing":
+
+            answer = billing_agent(
+                db=db,
+                customer_id=customer_id,
+                message=message
+            )
+
+        elif target_agent == "technical":
+
+            answer = technical_agent(
+                db=db,
+                customer_id=customer_id,
+                message=message
+            )
+
+        elif target_agent == "sales":
+
+            sales_result = sales_agent(
+                db=db,
+                customer_id=customer_id,
+                conversation_id=conversation.id,
+                message=message
+            )
+
+            answer = sales_result["message"]
+
+        else:
+            raise ValueError(
+                f"Unsupported agent: {target_agent}"
+            )
+
+        # 9. Persist agent response and state changes
+        db.add(Message(
             conversation_id=conversation.id,
-            from_agent=previous_agent,
-            to_agent=target_agent,
-            reason=decision.reason,
-            summary=summary
+            sender_type="human" if target_agent == "human" else "agent",
+            sender_name=target_agent,
+            content=answer
         ))
 
-    conversation.current_agent = target_agent
+        db.commit()
+        db.refresh(conversation)
 
-    # 7. Handle human escalation
-    if target_agent == "human":
-
-        existing_ticket = (
-            db.query(Ticket)
-            .filter_by(conversation_id=conversation.id, status="open")
-            .first()
-        )
-
-        if existing_ticket:
-            answer = (
-                f"Your request is already escalated to our human "
-                f"support team under ticket {existing_ticket.ticket_number}. "
-                f"Our team has your updated conversation history."
-            )
-        else:
-            ticket = Ticket(
-                ticket_number=f"TKT-{uuid4().hex[:8].upper()}",
-                conversation_id=conversation.id,
-                assigned_team="human_support",
-                priority=decision.priority,
-                status="open",
-                summary=(
-                    f"Customer: {customer.name}\n"
-                    f"Intent: {decision.intent}\n"
-                    f"Reason: {decision.reason}\n"
-                    f"Conversation history:\n"
-                    + "\n".join(
-                        f"{item['sender']}: {item['content']}"
-                        for item in history
-                    )
-                    + f"\ncustomer: {message}"
-                )
-            )
-
-            db.add(ticket)
-
-            answer = (
-                f"Your request has been escalated to our human "
-                f"support team. Your ticket reference is "
-                f"{ticket.ticket_number}. Our team can review "
-                f"your conversation history."
-            )
-
-    # 8. Dispatch to appropriate specialist
-    elif target_agent == "billing":
-
-        answer = billing_agent(
-            db=db,
-            customer_id=customer_id,
-            message=message
-        )
-
-    elif target_agent == "technical":
-
-        answer = technical_agent(
-            db=db,
-            customer_id=customer_id,
-            message=message
-        )
-
-    elif target_agent == "sales":
-
-        sales_result = sales_agent(
-            db=db,
-            customer_id=customer_id,
-            conversation_id=conversation.id,
-            message=message
-        )
-
-        answer = sales_result["message"]
-
-    else:
-        raise ValueError(
-            f"Unsupported agent: {target_agent}"
-        )
-
-    # 9. Persist agent response and state changes
-    db.add(Message(
-        conversation_id=conversation.id,
-        sender_type="human" if target_agent == "human" else "agent",
-        sender_name=target_agent,
-        content=answer
-    ))
-
-    db.commit()
-    db.refresh(conversation)
-
-    return {
-        "conversation_id": conversation.id,
-        "customer": customer.name,
-        "agent": target_agent,
-        "intent": decision.intent,
-        "confidence": decision.confidence,
-        "priority": decision.priority,
-        "response": answer
-    }
+        return {
+            "conversation_id": conversation.id,
+            "customer": customer.name,
+            "agent": target_agent,
+            "intent": decision.intent,
+            "confidence": decision.confidence,
+            "priority": decision.priority,
+            "response": answer
+        }
+    except Exception:
+        db.rollback()
+        raise
