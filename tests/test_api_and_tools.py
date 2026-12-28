@@ -12,10 +12,16 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
 from app.main import app
-from app.models import Conversation, Customer, Handoff, Invoice, Site, Ticket
+from app.models import CallBooking, Conversation, Customer, Handoff, Invoice, Site, Ticket
 from app.schemas.agent import RouteDecision
 from app.services.groq_client import LLMServiceBusyError, call_chat_completion
-from app.services.orchestrator import _is_ticket_request, process_message
+from app.services.orchestrator import (
+    _extract_domain,
+    _extract_invoice_number,
+    _extract_scheduled_at,
+    _is_ticket_request,
+    process_message,
+)
 from app.tools.billing_tools import lookup_invoice
 from app.tools.technical_tools import check_site_status
 
@@ -275,3 +281,69 @@ def test_ticket_request_matcher_precision():
     assert _is_ticket_request("do not open a support ticket") is False
     assert _is_ticket_request("no ticket needed") is False
     assert _is_ticket_request("close my ticket") is False
+
+
+def test_entity_extraction_and_sales_booking(db_session):
+    assert _extract_invoice_number("Check inv-1002 please") == "INV-1002"
+    assert _extract_domain("Why is rohan.example.com down?") == "rohan.example.com"
+    assert _extract_scheduled_at("Book a call tomorrow at 3 PM") is not None
+
+    c = Customer(name="Kabir", email="kabir@example.com", company="Joshi Networks")
+    db_session.add(c)
+    db_session.commit()
+
+    sales_decision = RouteDecision(
+        target_agent="sales",
+        intent="sales_booking",
+        confidence=0.95,
+        priority="normal",
+        reason="Customer requested a sales call",
+    )
+
+    with (
+        patch("app.services.orchestrator.route_conversation", return_value=sales_decision),
+        patch("app.agents.sales.call_chat_completion", return_value="Your sales call is requested."),
+    ):
+        res = process_message(db_session, c.id, "Book a sales call tomorrow at 3 PM")
+
+    assert res["agent"] == "sales"
+    bookings = db_session.query(CallBooking).filter_by(customer_id=c.id).all()
+    assert len(bookings) == 1
+    assert bookings[0].status == "requested"
+
+
+def test_conversation_csat_rating_and_isolation(client, db_session):
+    c1 = Customer(name="Alice", email="alice@example.com", company="Alice Co")
+    c2 = Customer(name="Bob", email="bob@example.com", company="Bob Co")
+    db_session.add_all([c1, c2])
+    db_session.flush()
+    conv = Conversation(customer_id=c1.id, current_agent="billing", status="open", priority="normal")
+    db_session.add(conv)
+    db_session.commit()
+
+    c1_token = client.post(
+        "/api/auth/login",
+        json={"email": "alice@example.com", "password": "pw", "role": "customer"},
+    ).json()["access_token"]
+    c2_token = client.post(
+        "/api/auth/login",
+        json={"email": "bob@example.com", "password": "pw", "role": "customer"},
+    ).json()["access_token"]
+
+    # Another customer cannot rate c1's conversation
+    forbidden = client.post(
+        f"/api/conversations/{conv.id}/rating",
+        json={"rating": 1},
+        headers={"Authorization": f"Bearer {c2_token}"},
+    )
+    assert forbidden.status_code == 403
+
+    # Owner can rate 1-5
+    ok = client.post(
+        f"/api/conversations/{conv.id}/rating",
+        json={"rating": 5, "feedback": "Quick and helpful!"},
+        headers={"Authorization": f"Bearer {c1_token}"},
+    )
+    assert ok.status_code == 200
+    assert ok.json()["rating"] == 5
+    assert ok.json()["rating_feedback"] == "Quick and helpful!"

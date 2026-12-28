@@ -88,3 +88,8 @@ class SignupRequest(BaseModel):
     company: str = Field(default="Individual", max_length=160)
     phone: Optional[str] = None
     password: str = Field(min_length=1)
+
+
+class ConversationRatingCreate(BaseModel):
+    rating: int = Field(ge=1, le=5)
+    feedback: Optional[str] = Field(default=None, max_length=500)

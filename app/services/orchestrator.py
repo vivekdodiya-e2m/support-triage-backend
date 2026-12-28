@@ -1,4 +1,5 @@
 
+from datetime import datetime, timedelta, timezone
 import re
 from uuid import uuid4
 
@@ -43,6 +44,61 @@ TEAM_BY_AGENT = {
     "technical": "tech_ops",
     "sales": "sales_team",
 }
+
+
+INVOICE_NUMBER_PATTERN = re.compile(r"\b(INV-\d+)\b", re.IGNORECASE)
+DOMAIN_PATTERN = re.compile(
+    r"\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9-]+)*\.[a-z]{2,})\b",
+    re.IGNORECASE,
+)
+ISO_DATETIME_PATTERN = re.compile(
+    r"\b(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)\b"
+)
+TOMORROW_TIME_PATTERN = re.compile(
+    r"\btomorrow(?:\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_invoice_number(text: str) -> str | None:
+    match = INVOICE_NUMBER_PATTERN.search(text)
+    return match.group(1).upper() if match else None
+
+
+def _extract_domain(text: str) -> str | None:
+    match = DOMAIN_PATTERN.search(text)
+    return match.group(1).lower() if match else None
+
+
+def _extract_scheduled_at(text: str) -> datetime | None:
+    iso_match = ISO_DATETIME_PATTERN.search(text)
+    if iso_match:
+        raw = iso_match.group(1).replace("Z", "+00:00")
+        try:
+            dt = datetime.fromisoformat(raw)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt
+        except ValueError:
+            pass
+
+    tm_match = TOMORROW_TIME_PATTERN.search(text)
+    if tm_match:
+        hour = int(tm_match.group(1))
+        minute = int(tm_match.group(2) or 0)
+        ampm = (tm_match.group(3) or "").lower()
+        if ampm == "pm" and hour < 12:
+            hour += 12
+        elif ampm == "am" and hour == 12:
+            hour = 0
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            now = datetime.now(timezone.utc)
+            target = (now + timedelta(days=1)).replace(
+                hour=hour, minute=minute, second=0, microsecond=0
+            )
+            return target
+
+    return None
 
 
 def _is_greeting(text: str) -> bool:
@@ -328,7 +384,8 @@ def process_message(
             answer = billing_agent(
                 db=db,
                 customer_id=customer_id,
-                message=message
+                message=message,
+                invoice_number=_extract_invoice_number(message)
             )
 
         elif target_agent == "technical":
@@ -336,7 +393,8 @@ def process_message(
             answer = technical_agent(
                 db=db,
                 customer_id=customer_id,
-                message=message
+                message=message,
+                domain=_extract_domain(message)
             )
 
         elif target_agent == "sales":
@@ -345,7 +403,8 @@ def process_message(
                 db=db,
                 customer_id=customer_id,
                 conversation_id=conversation.id,
-                message=message
+                message=message,
+                scheduled_at=_extract_scheduled_at(message)
             )
 
             answer = sales_result["message"]

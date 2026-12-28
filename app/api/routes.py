@@ -22,7 +22,8 @@ from app.api.schemas import (
     TicketAssignUpdate,
     TicketPriorityUpdate,
     LoginRequest,
-    SignupRequest
+    SignupRequest,
+    ConversationRatingCreate
 )
 
 from app.services.auth import (
@@ -216,6 +217,8 @@ def list_conversations(
                 "current_agent": conversation.current_agent,
                 "status": conversation.status,
                 "priority": conversation.priority,
+                "rating": conversation.rating,
+                "rating_feedback": conversation.rating_feedback,
                 "created_at": conversation.created_at
             }
             for conversation, customer in conversations
@@ -636,4 +639,51 @@ def update_ticket_priority(
         raise HTTPException(
             status_code=500,
             detail="Could not update ticket priority"
+        ) from error
+
+
+# --------------------------------------------------
+# 9. SUBMIT CONVERSATION CSAT RATING
+# --------------------------------------------------
+
+@router.post("/conversations/{conversation_id}/rating")
+def rate_conversation(
+    conversation_id: int,
+    payload: ConversationRatingCreate,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(require_roles("customer", "agent", "admin"))
+):
+    conversation = db.query(Conversation).filter_by(id=conversation_id).first()
+
+    if not conversation:
+        raise HTTPException(
+            status_code=404,
+            detail="Conversation not found"
+        )
+
+    if (
+        current_user["role"] == "customer"
+        and conversation.customer_id != current_user.get("customer_id")
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Customers can only rate their own conversations"
+        )
+
+    conversation.rating = payload.rating
+    conversation.rating_feedback = (payload.feedback or "").strip() or None
+
+    try:
+        db.commit()
+        db.refresh(conversation)
+        return {
+            "conversation_id": conversation.id,
+            "rating": conversation.rating,
+            "rating_feedback": conversation.rating_feedback,
+        }
+    except SQLAlchemyError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Could not save rating"
         ) from error

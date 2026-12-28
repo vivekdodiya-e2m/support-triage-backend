@@ -1,6 +1,6 @@
 
 from sqlalchemy import (
-    Column, Integer, String, DateTime,
+    Column, Integer, String, Text, DateTime,
     ForeignKey, func
 )
 from sqlalchemy.orm import relationship
@@ -35,6 +35,16 @@ class Conversation(Base):
         String(20),
         default="normal",
         nullable=False
+    )
+
+    rating = Column(
+        Integer,
+        nullable=True
+    )
+
+    rating_feedback = Column(
+        Text,
+        nullable=True
     )
 
     created_at = Column(
