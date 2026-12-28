@@ -2,6 +2,7 @@
 from fastapi import FastAPI, HTTPException
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from app.api.routes import router as support_router
 
 from app.database import engine
 
@@ -44,3 +45,6 @@ def database_health():
             status_code=503,
             detail="Database connection failed"
         ) from error
+
+
+app.include_router(support_router)

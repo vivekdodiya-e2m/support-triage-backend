@@ -1,0 +1,195 @@
+
+from uuid import uuid4
+
+from sqlalchemy.orm import Session
+
+from app.models import (
+    Customer,
+    Conversation,
+    Message,
+    Handoff,
+    Ticket
+)
+
+from app.agents.router import route_conversation
+from app.agents.billing import billing_agent
+from app.agents.technical import technical_agent
+from app.agents.sales import sales_agent
+
+
+def process_message(
+    db: Session,
+    customer_id: int,
+    message: str,
+    conversation_id: int | None = None
+) -> dict:
+
+    # 1. Validate customer
+    customer = db.query(Customer).filter_by(
+        id=customer_id
+    ).first()
+
+    if not customer:
+        raise ValueError("Customer not found.")
+
+    # 2. Find or create conversation
+    if conversation_id is not None:
+        conversation = db.query(Conversation).filter_by(
+            id=conversation_id,
+            customer_id=customer_id
+        ).first()
+
+        if not conversation:
+            raise ValueError("Conversation not found.")
+    else:
+        conversation = Conversation(
+            customer_id=customer_id,
+            current_agent="router",
+            status="open",
+            priority="normal"
+        )
+
+        db.add(conversation)
+        db.flush()
+
+    # 3. Load previous conversation history
+    previous_messages = (
+        db.query(Message)
+        .filter_by(conversation_id=conversation.id)
+        .order_by(Message.id.asc())
+        .all()
+    )
+
+    history = [
+        {
+            "sender": msg.sender_type,
+            "content": msg.content
+        }
+        for msg in previous_messages
+        if msg.sender_type != "system"
+    ]
+
+    # 4. Save incoming customer message
+    db.add(Message(
+        conversation_id=conversation.id,
+        sender_type="customer",
+        sender_name=customer.name,
+        content=message
+    ))
+
+    # 5. Ask router to classify the conversation
+    decision = route_conversation(
+        message=message,
+        conversation_history=history
+    )
+
+    target_agent = decision.target_agent
+    previous_agent = conversation.current_agent
+
+    conversation.priority = decision.priority
+
+    # 6. Record handoff when agent changes
+    if target_agent != previous_agent:
+
+        summary = (
+            f"Customer: {customer.name}. "
+            f"Previous agent: {previous_agent}. "
+            f"New intent: {decision.intent}. "
+            f"Reason: {decision.reason}. "
+            f"Latest message: {message}"
+        )
+
+        db.add(Handoff(
+            conversation_id=conversation.id,
+            from_agent=previous_agent,
+            to_agent=target_agent,
+            reason=decision.reason,
+            summary=summary
+        ))
+
+    conversation.current_agent = target_agent
+
+    # 7. Handle human escalation
+    if target_agent == "human":
+
+        ticket = Ticket(
+            ticket_number=f"TKT-{uuid4().hex[:8].upper()}",
+            conversation_id=conversation.id,
+            assigned_team="human_support",
+            priority=decision.priority,
+            status="open",
+            summary=(
+                f"Customer: {customer.name}\n"
+                f"Intent: {decision.intent}\n"
+                f"Reason: {decision.reason}\n"
+                f"Conversation history:\n"
+                + "\n".join(
+                    f"{item['sender']}: {item['content']}"
+                    for item in history
+                )
+                + f"\ncustomer: {message}"
+            )
+        )
+
+        db.add(ticket)
+
+        answer = (
+            f"Your request has been escalated to our human "
+            f"support team. Your ticket reference is "
+            f"{ticket.ticket_number}. Our team can review "
+            f"your conversation history."
+        )
+
+    # 8. Dispatch to appropriate specialist
+    elif target_agent == "billing":
+
+        answer = billing_agent(
+            db=db,
+            customer_id=customer_id,
+            message=message
+        )
+
+    elif target_agent == "technical":
+
+        answer = technical_agent(
+            db=db,
+            customer_id=customer_id,
+            message=message
+        )
+
+    elif target_agent == "sales":
+
+        sales_result = sales_agent(
+            db=db,
+            customer_id=customer_id,
+            conversation_id=conversation.id,
+            message=message
+        )
+
+        answer = sales_result["message"]
+
+    else:
+        raise ValueError(
+            f"Unsupported agent: {target_agent}"
+        )
+
+    # 9. Persist agent response and state changes
+    db.add(Message(
+        conversation_id=conversation.id,
+        sender_type="human" if target_agent == "human" else "agent",
+        sender_name=target_agent,
+        content=answer
+    ))
+
+    db.commit()
+    db.refresh(conversation)
+
+    return {
+        "conversation_id": conversation.id,
+        "customer": customer.name,
+        "agent": target_agent,
+        "intent": decision.intent,
+        "confidence": decision.confidence,
+        "priority": decision.priority,
+        "response": answer
+    }
