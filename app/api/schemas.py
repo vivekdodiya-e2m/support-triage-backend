@@ -72,6 +72,10 @@ class TicketAssignUpdate(BaseModel):
     ]
 
 
+class TicketPriorityUpdate(BaseModel):
+    priority: Literal["low", "normal", "high", "urgent"]
+
+
 class LoginRequest(BaseModel):
     email: str
     password: str = Field(min_length=1)

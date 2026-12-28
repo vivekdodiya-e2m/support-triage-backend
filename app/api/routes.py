@@ -20,6 +20,7 @@ from app.api.schemas import (
     AgentResponseSchema,
     TicketStatusUpdate,
     TicketAssignUpdate,
+    TicketPriorityUpdate,
     LoginRequest,
     SignupRequest
 )
@@ -592,4 +593,47 @@ def assign_ticket(
         raise HTTPException(
             status_code=500,
             detail="Could not assign ticket"
+        ) from error
+
+
+# --------------------------------------------------
+# 8. UPDATE TICKET PRIORITY
+# --------------------------------------------------
+
+@router.patch("/tickets/{ticket_id}/priority")
+def update_ticket_priority(
+    ticket_id: int,
+    payload: TicketPriorityUpdate,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(require_roles("agent", "admin"))
+):
+    ticket = db.query(Ticket).filter_by(id=ticket_id).first()
+
+    if not ticket:
+        raise HTTPException(
+            status_code=404,
+            detail="Ticket not found"
+        )
+
+    ticket.priority = payload.priority
+
+    try:
+        db.commit()
+        db.refresh(ticket)
+        return {
+            "id": ticket.id,
+            "ticket_number": ticket.ticket_number,
+            "conversation_id": ticket.conversation_id,
+            "assigned_team": ticket.assigned_team,
+            "priority": ticket.priority,
+            "status": ticket.status,
+            "summary": ticket.summary,
+            "created_at": ticket.created_at,
+            "resolved_at": ticket.resolved_at
+        }
+    except SQLAlchemyError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Could not update ticket priority"
         ) from error
