@@ -1,0 +1,59 @@
+
+from pydantic import BaseModel, Field
+from typing import Optional
+from datetime import datetime
+
+
+class ConversationCreate(BaseModel):
+    customer_id: int
+
+
+class MessageCreate(BaseModel):
+    content: str = Field(
+        min_length=1,
+        max_length=5000
+    )
+
+
+class MessageResponse(BaseModel):
+    id: int
+    sender_type: str
+    sender_name: Optional[str] = None
+    content: str
+    created_at: Optional[datetime] = None
+
+
+class ConversationResponse(BaseModel):
+    conversation_id: int
+    customer_id: int
+    current_agent: str
+    status: str
+    priority: str
+
+
+class AgentResponseSchema(BaseModel):
+    conversation_id: int
+    customer: str
+    agent: str
+    intent: str
+    confidence: float
+    priority: str
+    response: str
+
+
+class TimelineEvent(BaseModel):
+    event_type: str
+    id: int
+    created_at: Optional[datetime] = None
+    data: dict
+
+
+class TicketResponse(BaseModel):
+    id: int
+    ticket_number: str
+    conversation_id: int
+    assigned_team: str
+    priority: str
+    status: str
+    summary: str
+    created_at: Optional[datetime] = None

@@ -5,6 +5,7 @@ from app.models.conversation import Conversation
 from app.models.message import Message
 from app.models.handoff import Handoff
 from app.models.ticket import Ticket
+from app.models.call_booking import CallBooking
 
 __all__ = [
     "Customer",
@@ -13,5 +14,6 @@ __all__ = [
     "Conversation",
     "Message",
     "Handoff",
-    "Ticket"
+    "Ticket",
+    "CallBooking"
 ]
