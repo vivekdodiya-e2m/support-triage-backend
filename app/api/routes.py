@@ -134,7 +134,7 @@ def get_me(current_user: dict = Depends(get_current_user)):
 def create_conversation(
     payload: ConversationCreate,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(require_roles("customer", "agent", "admin"))
+    current_user: dict = Depends(require_roles("customer", "admin"))
 ):
     if (
         current_user["role"] == "customer"
@@ -193,7 +193,7 @@ def create_conversation(
 def list_conversations(
     status: str | None = None,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(require_roles("agent", "admin"))
+    current_user: dict = Depends(require_roles("admin"))
 ):
     query = (
         db.query(Conversation, Customer)
@@ -239,7 +239,7 @@ def send_message(
     conversation_id: int,
     payload: MessageCreate,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(require_roles("customer", "agent", "admin"))
+    current_user: dict = Depends(require_roles("customer", "admin"))
 ):
 
     conversation = db.query(Conversation).filter_by(
@@ -345,7 +345,7 @@ def get_conversation(
 def get_conversation_timeline(
     conversation_id: int,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(require_roles("customer", "agent", "admin"))
+    current_user: dict = Depends(require_roles("customer", "admin"))
 ):
 
     conversation = db.query(Conversation).filter_by(
@@ -429,7 +429,7 @@ def list_tickets(
     priority: str | None = None,
     assigned_team: str | None = None,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(require_roles("agent", "admin"))
+    current_user: dict = Depends(require_roles("admin"))
 ):
 
     query = (
@@ -480,7 +480,7 @@ def list_tickets(
 @router.get("/handoffs")
 def list_handoffs(
     db: Session = Depends(get_db),
-    current_user: dict = Depends(require_roles("agent", "admin"))
+    current_user: dict = Depends(require_roles("admin"))
 ):
     rows = (
         db.query(Handoff, Customer)
@@ -517,7 +517,7 @@ def update_ticket_status(
     ticket_id: int,
     payload: TicketStatusUpdate,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(require_roles("agent", "admin"))
+    current_user: dict = Depends(require_roles("admin"))
 ):
     ticket = db.query(Ticket).filter_by(id=ticket_id).first()
 
@@ -608,7 +608,7 @@ def update_ticket_priority(
     ticket_id: int,
     payload: TicketPriorityUpdate,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(require_roles("agent", "admin"))
+    current_user: dict = Depends(require_roles("admin"))
 ):
     ticket = db.query(Ticket).filter_by(id=ticket_id).first()
 
@@ -651,7 +651,7 @@ def rate_conversation(
     conversation_id: int,
     payload: ConversationRatingCreate,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(require_roles("customer", "agent", "admin"))
+    current_user: dict = Depends(require_roles("customer", "admin"))
 ):
     conversation = db.query(Conversation).filter_by(id=conversation_id).first()
 
@@ -686,4 +686,55 @@ def rate_conversation(
         raise HTTPException(
             status_code=500,
             detail="Could not save rating"
+        ) from error
+
+
+# --------------------------------------------------
+# 10. CLOSE / RESOLVE CONVERSATION
+# --------------------------------------------------
+
+@router.post("/conversations/{conversation_id}/close")
+def close_conversation(
+    conversation_id: int,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(require_roles("customer", "admin"))
+):
+    conversation = db.query(Conversation).filter_by(id=conversation_id).first()
+
+    if not conversation:
+        raise HTTPException(
+            status_code=404,
+            detail="Conversation not found"
+        )
+
+    if (
+        current_user["role"] == "customer"
+        and conversation.customer_id != current_user.get("customer_id")
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Customers can only close their own conversations"
+        )
+
+    if conversation.status != "resolved":
+        conversation.status = "resolved"
+        db.add(Message(
+            conversation_id=conversation.id,
+            sender_type="system",
+            sender_name="system",
+            content="Conversation marked as resolved and closed by customer."
+        ))
+
+    try:
+        db.commit()
+        db.refresh(conversation)
+        return {
+            "conversation_id": conversation.id,
+            "status": conversation.status,
+        }
+    except SQLAlchemyError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Could not close conversation"
         ) from error

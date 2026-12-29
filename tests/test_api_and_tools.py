@@ -108,34 +108,41 @@ def test_ticket_status_and_assignment_endpoints(client, db_session):
     # Unauthenticated request -> 401
     assert client.get("/api/tickets").status_code == 401
 
-    # Login as agent and admin
-    agent_res = client.post("/api/auth/login", json={"email": "agent@supportflow.test", "password": "secret", "role": "agent"})
-    assert agent_res.status_code == 200
-    agent_headers = {"Authorization": f"Bearer {agent_res.json()['access_token']}"}
+    # "agent" role is no longer valid -> 422
+    assert client.post(
+        "/api/auth/login",
+        json={"email": "agent@supportflow.test", "password": "secret", "role": "agent"},
+    ).status_code == 422
+
+    # Login as customer and admin
+    cust_res = client.post("/api/auth/login", json={"email": "alice@example.com", "password": "secret", "role": "customer"})
+    assert cust_res.status_code == 200
+    cust_headers = {"Authorization": f"Bearer {cust_res.json()['access_token']}"}
 
     admin_res = client.post("/api/auth/login", json={"email": "admin@supportflow.test", "password": "secret", "role": "admin"})
     assert admin_res.status_code == 200
     admin_headers = {"Authorization": f"Bearer {admin_res.json()['access_token']}"}
 
-    # Resolve ticket (agent allowed)
-    res = client.patch(f"/api/tickets/{ticket.id}/status", json={"status": "resolved"}, headers=agent_headers)
+    # Customer cannot access admin ticket endpoints -> 403
+    assert client.get("/api/tickets", headers=cust_headers).status_code == 403
+    assert client.patch(f"/api/tickets/{ticket.id}/status", json={"status": "resolved"}, headers=cust_headers).status_code == 403
+    assert client.patch(f"/api/tickets/{ticket.id}/assign", json={"assigned_team": "billing_team"}, headers=cust_headers).status_code == 403
+
+    # Resolve ticket (admin allowed)
+    res = client.patch(f"/api/tickets/{ticket.id}/status", json={"status": "resolved"}, headers=admin_headers)
     assert res.status_code == 200
     assert res.json()["status"] == "resolved"
     assert res.json()["resolved_at"] is not None
 
-    # Reopen ticket (agent allowed)
-    res = client.patch(f"/api/tickets/{ticket.id}/status", json={"status": "open"}, headers=agent_headers)
+    # Reopen ticket (admin allowed)
+    res = client.patch(f"/api/tickets/{ticket.id}/status", json={"status": "open"}, headers=admin_headers)
     assert res.status_code == 200
     assert res.json()["status"] == "open"
     assert res.json()["resolved_at"] is None
 
     # Invalid status
-    res = client.patch(f"/api/tickets/{ticket.id}/status", json={"status": "closed"}, headers=agent_headers)
+    res = client.patch(f"/api/tickets/{ticket.id}/status", json={"status": "closed"}, headers=admin_headers)
     assert res.status_code == 422
-
-    # Agent cannot assign ticket -> 403
-    res = client.patch(f"/api/tickets/{ticket.id}/assign", json={"assigned_team": "billing_team"}, headers=agent_headers)
-    assert res.status_code == 403
 
     # Admin can assign ticket to billing_team
     res = client.patch(f"/api/tickets/{ticket.id}/assign", json={"assigned_team": "billing_team"}, headers=admin_headers)
@@ -147,12 +154,12 @@ def test_ticket_status_and_assignment_endpoints(client, db_session):
     assert res.status_code == 422
 
     # Filter tickets
-    res = client.get("/api/tickets", params={"assigned_team": "billing_team", "priority": "high"}, headers=agent_headers)
+    res = client.get("/api/tickets", params={"assigned_team": "billing_team", "priority": "high"}, headers=admin_headers)
     assert res.status_code == 200
     assert res.json()["total"] == 1
 
     # Missing ticket -> 404
-    assert client.patch("/api/tickets/99999/status", json={"status": "resolved"}, headers=agent_headers).status_code == 404
+    assert client.patch("/api/tickets/99999/status", json={"status": "resolved"}, headers=admin_headers).status_code == 404
     assert client.patch("/api/tickets/99999/assign", json={"assigned_team": "tech_ops"}, headers=admin_headers).status_code == 404
 
 
@@ -347,3 +354,44 @@ def test_conversation_csat_rating_and_isolation(client, db_session):
     assert ok.status_code == 200
     assert ok.json()["rating"] == 5
     assert ok.json()["rating_feedback"] == "Quick and helpful!"
+
+
+def test_customer_can_close_own_conversation(client, db_session):
+    c1 = Customer(name="Alice", email="alice@example.com", company="Alice Co")
+    c2 = Customer(name="Bob", email="bob@example.com", company="Bob Co")
+    db_session.add_all([c1, c2])
+    db_session.flush()
+    conv = Conversation(customer_id=c1.id, current_agent="billing", status="open", priority="normal")
+    db_session.add(conv)
+    db_session.commit()
+
+    c1_token = client.post(
+        "/api/auth/login",
+        json={"email": "alice@example.com", "password": "pw", "role": "customer"},
+    ).json()["access_token"]
+    c2_token = client.post(
+        "/api/auth/login",
+        json={"email": "bob@example.com", "password": "pw", "role": "customer"},
+    ).json()["access_token"]
+
+    # Other customer cannot close c1's conversation -> 403
+    assert client.post(
+        f"/api/conversations/{conv.id}/close",
+        headers={"Authorization": f"Bearer {c2_token}"},
+    ).status_code == 403
+
+    # Owner can close -> status becomes resolved
+    close_res = client.post(
+        f"/api/conversations/{conv.id}/close",
+        headers={"Authorization": f"Bearer {c1_token}"},
+    )
+    assert close_res.status_code == 200
+    assert close_res.json()["status"] == "resolved"
+
+    # Subsequent messages are blocked -> 409
+    msg_res = client.post(
+        f"/api/conversations/{conv.id}/messages",
+        json={"content": "One more thing"},
+        headers={"Authorization": f"Bearer {c1_token}"},
+    )
+    assert msg_res.status_code == 409

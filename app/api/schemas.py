@@ -79,7 +79,7 @@ class TicketPriorityUpdate(BaseModel):
 class LoginRequest(BaseModel):
     email: str
     password: str = Field(min_length=1)
-    role: Literal["customer", "agent", "admin"] = "customer"
+    role: Literal["customer", "admin"] = "customer"
 
 
 class SignupRequest(BaseModel):
