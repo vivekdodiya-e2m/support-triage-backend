@@ -1,5 +1,8 @@
+from collections import deque
+from datetime import UTC, datetime
 import os
 import re
+import threading
 import time
 from typing import Any
 
@@ -47,6 +50,52 @@ nvidia_client = (
     if NVIDIA_API_KEY
     else None
 )
+
+_METRICS_LOCK = threading.Lock()
+_LLM_METRICS: dict[str, Any] = {
+    "groq": {"calls": 0, "success": 0, "rate_limited": 0, "errors": 0, "last_used_at": None},
+    "nvidia": {"calls": 0, "success": 0, "rate_limited": 0, "errors": 0, "last_used_at": None},
+    "failovers": 0,
+    "recent": deque(maxlen=20),
+}
+
+
+def _record_llm_event(provider: str, model: str, outcome: str) -> None:
+    now = datetime.now(UTC).isoformat()
+    with _METRICS_LOCK:
+        bucket = _LLM_METRICS[provider]
+        bucket["calls"] += 1
+        if outcome == "success":
+            bucket["success"] += 1
+        elif outcome == "rate_limited":
+            bucket["rate_limited"] += 1
+        else:
+            bucket["errors"] += 1
+        bucket["last_used_at"] = now
+        _LLM_METRICS["recent"].appendleft({
+            "provider": provider,
+            "model": model,
+            "outcome": outcome,
+            "timestamp": now,
+        })
+
+
+def get_llm_metrics() -> dict[str, Any]:
+    with _METRICS_LOCK:
+        return {
+            "groq": {
+                **_LLM_METRICS["groq"],
+                "configured": groq_client is not None,
+                "model": GROQ_MODEL,
+            },
+            "nvidia": {
+                **_LLM_METRICS["nvidia"],
+                "configured": nvidia_client is not None,
+                "model": NVIDIA_MODEL,
+            },
+            "failovers": _LLM_METRICS["failovers"],
+            "recent": list(_LLM_METRICS["recent"]),
+        }
 
 
 class LLMServiceBusyError(Exception):
@@ -151,13 +200,13 @@ def call_chat_completion(
     last_retry_after = 3
     last_status = 429
 
-    for idx, (_name, client, model, is_nvidia) in enumerate(providers):
+    for idx, (name, client, model, is_nvidia) in enumerate(providers):
         has_fallback = idx < len(providers) - 1
         attempts = 1 if has_fallback else max_attempts
 
         for attempt in range(attempts):
             try:
-                return _call_provider(
+                result = _call_provider(
                     client,
                     model,
                     messages,
@@ -166,13 +215,18 @@ def call_chat_completion(
                     response_format=response_format,
                     is_nvidia=is_nvidia,
                 )
+                _record_llm_event(name, model, "success")
+                return result
 
             except (GroqRateLimitError, OpenAIRateLimitError) as exc:
                 last_exc = exc
                 retry_after = _extract_retry_after(exc, default=2.0 * (attempt + 1))
                 last_retry_after = round(retry_after)
                 last_status = 429
+                _record_llm_event(name, model, "rate_limited")
                 if has_fallback:
+                    with _METRICS_LOCK:
+                        _LLM_METRICS["failovers"] += 1
                     break
                 if attempt < attempts - 1:
                     time.sleep(retry_after)
@@ -187,7 +241,10 @@ def call_chat_completion(
                 backoff = min(2.0 ** attempt, 8.0)
                 last_retry_after = int(backoff)
                 last_status = 503
+                _record_llm_event(name, model, "error")
                 if has_fallback:
+                    with _METRICS_LOCK:
+                        _LLM_METRICS["failovers"] += 1
                     break
                 if attempt < attempts - 1:
                     time.sleep(backoff)
@@ -198,7 +255,14 @@ def call_chat_completion(
                     retry_after = _extract_retry_after(exc, default=2.0 * (attempt + 1))
                     last_retry_after = round(retry_after)
                     last_status = 429 if exc.status_code == 429 else 503
+                    _record_llm_event(
+                        name,
+                        model,
+                        "rate_limited" if exc.status_code == 429 else "error",
+                    )
                     if has_fallback:
+                        with _METRICS_LOCK:
+                            _LLM_METRICS["failovers"] += 1
                         break
                     if attempt < attempts - 1:
                         time.sleep(retry_after)

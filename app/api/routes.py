@@ -20,7 +20,7 @@ from app.api.schemas import (
 from app.database import get_db
 from app.models import Conversation, Customer, Handoff, Message, Ticket
 from app.services.auth import create_access_token, get_current_user, require_roles
-from app.services.groq_client import LLMServiceBusyError
+from app.services.groq_client import LLMServiceBusyError, get_llm_metrics
 from app.services.orchestrator import process_message
 
 router = APIRouter(prefix="/api", tags=["Support API"])
@@ -760,3 +760,14 @@ def close_conversation(
             status_code=500,
             detail="Could not close conversation"
         ) from error
+
+
+# --------------------------------------------------
+# 11. LLM PROVIDER METRICS (GROQ VS NVIDIA)
+# --------------------------------------------------
+
+@router.get("/metrics/llm")
+def llm_metrics(
+    current_user: Annotated[dict, Depends(require_roles("admin"))],
+):
+    return get_llm_metrics()

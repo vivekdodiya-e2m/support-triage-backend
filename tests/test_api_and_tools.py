@@ -495,3 +495,15 @@ def test_conversation_becomes_human_completed_only_when_all_tickets_resolved(cli
     r2 = client.patch(f"/api/tickets/{t2.id}/status", json={"status": "resolved"}, headers=headers)
     assert r2.status_code == 200
     assert r2.json()["conversation_status"] == "human_completed"
+
+
+def test_llm_metrics_endpoint_admin_only(client):
+    assert client.get("/api/metrics/llm").status_code == 401
+    admin_token = client.post(
+        "/api/auth/login",
+        json={"email": "admin@supportflow.test", "password": "pw", "role": "admin"},
+    ).json()["access_token"]
+    res = client.get("/api/metrics/llm", headers={"Authorization": f"Bearer {admin_token}"})
+    assert res.status_code == 200
+    data = res.json()
+    assert "groq" in data and "nvidia" in data and "failovers" in data and "recent" in data
