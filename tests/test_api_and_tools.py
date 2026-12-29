@@ -16,7 +16,6 @@ from app.models import (
     CallBooking,
     Conversation,
     Customer,
-    Handoff,
     Invoice,
     Site,
     Ticket,

@@ -4,20 +4,16 @@ import time
 from typing import Any
 
 from dotenv import load_dotenv
-from groq import (
-    APIConnectionError as GroqConnectionError,
-    APIStatusError as GroqStatusError,
-    APITimeoutError as GroqTimeoutError,
-    Groq,
-    RateLimitError as GroqRateLimitError,
-)
-from openai import (
-    APIConnectionError as OpenAIConnectionError,
-    APIStatusError as OpenAIStatusError,
-    APITimeoutError as OpenAITimeoutError,
-    OpenAI,
-    RateLimitError as OpenAIRateLimitError,
-)
+from groq import APIConnectionError as GroqConnectionError
+from groq import APIStatusError as GroqStatusError
+from groq import APITimeoutError as GroqTimeoutError
+from groq import Groq
+from groq import RateLimitError as GroqRateLimitError
+from openai import APIConnectionError as OpenAIConnectionError
+from openai import APIStatusError as OpenAIStatusError
+from openai import APITimeoutError as OpenAITimeoutError
+from openai import OpenAI
+from openai import RateLimitError as OpenAIRateLimitError
 
 # Load backend environment variables
 load_dotenv()
@@ -174,7 +170,7 @@ def call_chat_completion(
             except (GroqRateLimitError, OpenAIRateLimitError) as exc:
                 last_exc = exc
                 retry_after = _extract_retry_after(exc, default=2.0 * (attempt + 1))
-                last_retry_after = int(round(retry_after))
+                last_retry_after = round(retry_after)
                 last_status = 429
                 if has_fallback:
                     break
@@ -200,7 +196,7 @@ def call_chat_completion(
                 if exc.status_code >= 500 or exc.status_code == 429:
                     last_exc = exc
                     retry_after = _extract_retry_after(exc, default=2.0 * (attempt + 1))
-                    last_retry_after = int(round(retry_after))
+                    last_retry_after = round(retry_after)
                     last_status = 429 if exc.status_code == 429 else 503
                     if has_fallback:
                         break
