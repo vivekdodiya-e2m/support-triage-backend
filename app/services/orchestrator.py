@@ -206,54 +206,72 @@ def process_message(
 
         conversation.current_agent = target_agent
 
-        # 7. Handle human escalation / ticket creation using LLM-decided team
+        # 7. Handle human escalation / ticket creation (1 ticket per team per conversation)
         if target_agent == "human":
 
-            assigned_team = decision.assigned_team
-            existing_ticket = (
-                db.query(Ticket)
-                .filter_by(
-                    conversation_id=conversation.id,
-                    assigned_team=assigned_team,
-                    status="open",
+            teams = list(dict.fromkeys(decision.assigned_teams or [decision.assigned_team]))
+            ticket_summary = (
+                f"Customer: {customer.name}\n"
+                f"Intent: {decision.intent}\n"
+                f"Reason: {decision.reason}\n"
+                f"Conversation history:\n"
+                + "\n".join(
+                    f"{item['sender']}: {item['content']}"
+                    for item in history
                 )
-                .first()
+                + f"\ncustomer: {message}"
             )
 
-            if existing_ticket:
-                answer = (
-                    f"Your request for {assigned_team} is already escalated "
-                    f"under ticket {existing_ticket.ticket_number}. "
-                    f"Our team has your updated conversation history."
-                )
-            else:
-                ticket = Ticket(
-                    ticket_number=f"TKT-{uuid4().hex[:8].upper()}",
-                    conversation_id=conversation.id,
-                    assigned_team=assigned_team,
-                    priority=decision.priority,
-                    status="open",
-                    summary=(
-                        f"Customer: {customer.name}\n"
-                        f"Intent: {decision.intent}\n"
-                        f"Reason: {decision.reason}\n"
-                        f"Conversation history:\n"
-                        + "\n".join(
-                            f"{item['sender']}: {item['content']}"
-                            for item in history
-                        )
-                        + f"\ncustomer: {message}"
+            created_tickets: list[Ticket] = []
+            updated_tickets: list[Ticket] = []
+
+            for team in teams:
+                existing_ticket = (
+                    db.query(Ticket)
+                    .filter_by(
+                        conversation_id=conversation.id,
+                        assigned_team=team,
                     )
+                    .first()
                 )
 
-                db.add(ticket)
+                if existing_ticket:
+                    existing_ticket.summary = ticket_summary
+                    existing_ticket.priority = decision.priority
+                    if existing_ticket.status == "resolved":
+                        existing_ticket.status = "open"
+                        existing_ticket.resolved_at = None
+                    updated_tickets.append(existing_ticket)
+                else:
+                    ticket = Ticket(
+                        ticket_number=f"TKT-{uuid4().hex[:8].upper()}",
+                        conversation_id=conversation.id,
+                        assigned_team=team,
+                        priority=decision.priority,
+                        status="open",
+                        summary=ticket_summary,
+                    )
+                    db.add(ticket)
+                    created_tickets.append(ticket)
 
-                answer = (
-                    f"Your support ticket has been created and assigned to "
-                    f"{assigned_team}. Your ticket reference is "
-                    f"{ticket.ticket_number}. Our team can review "
-                    f"your conversation history."
+            if conversation.status == "human_completed":
+                conversation.status = "open"
+
+            parts: list[str] = []
+            if created_tickets:
+                created_str = ", ".join(
+                    f"{t.ticket_number} ({t.assigned_team})" for t in created_tickets
                 )
+                parts.append(f"Created support ticket(s): {created_str}.")
+            if updated_tickets:
+                updated_str = ", ".join(
+                    f"{t.ticket_number} ({t.assigned_team})" for t in updated_tickets
+                )
+                parts.append(
+                    f"Updated existing ticket(s) with your latest details: {updated_str}."
+                )
+            parts.append("Our team can review your conversation history.")
+            answer = " ".join(parts)
 
         # 8. Dispatch to appropriate specialist
         elif target_agent == "billing":

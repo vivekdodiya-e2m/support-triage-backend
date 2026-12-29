@@ -60,8 +60,12 @@ ROUTING RULES:
   topics in the same message — you MUST set:
     - "target_agent": "human"
     - "create_ticket": true
-    - "assigned_team": the matching team ("sales_team", "billing_team",
-      "tech_ops", or "human_support") based on context.
+    - "assigned_team": the primary matching team ("sales_team",
+      "billing_team", "tech_ops", or "human_support")
+    - "assigned_teams": list of ALL matching teams requested in this
+      message (e.g. ["sales_team", "tech_ops", "billing_team"] if they
+      ask for sales, tech, and billing; or all 4 teams if they ask for
+      "all" teams).
   Never send a ticket-creation request to "sales", "billing", or
   "technical", because only "human" can actually create a ticket.
 - If a conversation changes topic, route according to the
@@ -79,6 +83,7 @@ Return ONLY a valid JSON object with these fields:
     "intent": "short_intent_name",
     "target_agent": "billing",
     "assigned_team": "billing_team",
+    "assigned_teams": ["billing_team"],
     "create_ticket": false,
     "confidence": 0.95,
     "priority": "normal",

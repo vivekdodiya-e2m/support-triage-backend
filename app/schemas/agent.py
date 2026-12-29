@@ -38,6 +38,8 @@ class RouteDecision(BaseModel):
 
     assigned_team: AssignedTeam = "human_support"
 
+    assigned_teams: list[AssignedTeam] = Field(default_factory=list)
+
     create_ticket: bool = False
 
     confidence: float = Field(ge=0, le=1)

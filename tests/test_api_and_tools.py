@@ -507,3 +507,83 @@ def test_llm_metrics_endpoint_admin_only(client):
     assert res.status_code == 200
     data = res.json()
     assert "groq" in data and "nvidia" in data and "failovers" in data and "recent" in data
+
+
+def test_single_call_multi_team_tickets_and_update_existing(db_session):
+    c = Customer(name="Aarav", email="aarav@example.com", company="Aarav Co")
+    db_session.add(c)
+    db_session.flush()
+    conv = Conversation(customer_id=c.id, current_agent="router", status="open", priority="normal")
+    db_session.add(conv)
+    db_session.commit()
+
+    multi_decision = RouteDecision(
+        target_agent="human",
+        assigned_team="sales_team",
+        assigned_teams=["sales_team", "tech_ops", "billing_team"],
+        create_ticket=True,
+        intent="multi_team_ticket_request",
+        confidence=0.98,
+        priority="high",
+        reason="Customer requested tickets for sales, tech, and billing",
+    )
+
+    repeat_tech_and_new_human = RouteDecision(
+        target_agent="human",
+        assigned_team="tech_ops",
+        assigned_teams=["tech_ops", "human_support"],
+        create_ticket=True,
+        intent="ticket_update_and_new_team",
+        confidence=0.97,
+        priority="urgent",
+        reason="Update tech ticket and create human_support ticket",
+    )
+
+    with patch(
+        "app.services.orchestrator.route_conversation",
+        side_effect=[multi_decision, repeat_tech_and_new_human],
+    ):
+        r1 = process_message(
+            db_session,
+            c.id,
+            "raise ticket to sales, tech and billing",
+            conversation_id=conv.id,
+        )
+        # Simulate tech_ops ticket was resolved, then user requests tech_ops again + human_support
+        tech_tkt = (
+            db_session.query(Ticket)
+            .filter_by(conversation_id=conv.id, assigned_team="tech_ops")
+            .first()
+        )
+        tech_tkt.status = "resolved"
+        db_session.commit()
+
+        r2 = process_message(
+            db_session,
+            c.id,
+            "update my tech ticket and also raise one for human support",
+            conversation_id=conv.id,
+        )
+
+    tickets = db_session.query(Ticket).filter_by(conversation_id=conv.id).all()
+    # Strictly 1 ticket per team: 3 from first call + 1 new (human_support) from second call
+    assert len(tickets) == 4
+    assert {t.assigned_team for t in tickets} == {
+        "sales_team",
+        "tech_ops",
+        "billing_team",
+        "human_support",
+    }
+
+    by_team = {t.assigned_team: t for t in tickets}
+    assert by_team["sales_team"].ticket_number in r1["response"]
+    assert by_team["tech_ops"].ticket_number in r1["response"]
+    assert by_team["billing_team"].ticket_number in r1["response"]
+
+    # Existing tech_ops ticket was updated & reopened (same ticket_number, updated priority/summary)
+    assert by_team["tech_ops"].ticket_number == tech_tkt.ticket_number
+    assert by_team["tech_ops"].status == "open"
+    assert by_team["tech_ops"].priority == "urgent"
+    assert "update my tech ticket" in by_team["tech_ops"].summary
+    assert by_team["tech_ops"].ticket_number in r2["response"]
+    assert by_team["human_support"].ticket_number in r2["response"]
