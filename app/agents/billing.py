@@ -3,9 +3,8 @@ import json
 
 from sqlalchemy.orm import Session
 
-from app.tools.billing_tools import lookup_invoice
 from app.services.groq_client import call_chat_completion
-
+from app.tools.billing_tools import lookup_invoice
 
 BILLING_SYSTEM_PROMPT = """
 You are the Billing Specialist for a hosting and

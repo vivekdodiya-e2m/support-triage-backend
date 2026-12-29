@@ -4,7 +4,8 @@ import hmac
 import json
 import os
 import time
-from typing import Callable
+from collections.abc import Callable
+from typing import Annotated
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -60,7 +61,10 @@ def decode_access_token(token: str) -> dict:
 
 
 def get_current_user(
-    credentials: HTTPAuthorizationCredentials | None = Depends(security_scheme),
+    credentials: Annotated[
+        HTTPAuthorizationCredentials | None,
+        Depends(security_scheme),
+    ],
 ) -> dict:
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(
@@ -71,7 +75,9 @@ def get_current_user(
 
 
 def require_roles(*allowed_roles: str) -> Callable:
-    def dependency(current_user: dict = Depends(get_current_user)) -> dict:
+    def dependency(
+        current_user: Annotated[dict, Depends(get_current_user)],
+    ) -> dict:
         if current_user.get("role") not in allowed_roles:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

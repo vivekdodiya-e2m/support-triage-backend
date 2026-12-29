@@ -1,11 +1,10 @@
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
-from app.models import Customer, CallBooking
-
+from app.models import CallBooking, Customer
 
 # Fixed demo catalogue
 HOSTING_PLANS = [
@@ -76,9 +75,9 @@ def book_sales_call(
             "message": "Please provide a timezone-aware date and time."
         }
 
-    scheduled_at = scheduled_at.astimezone(timezone.utc)
+    scheduled_at = scheduled_at.astimezone(UTC)
 
-    if scheduled_at <= datetime.now(timezone.utc):
+    if scheduled_at <= datetime.now(UTC):
         return {
             "success": False,
             "message": "Please choose a future appointment."

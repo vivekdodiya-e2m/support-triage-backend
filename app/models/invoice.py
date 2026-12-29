@@ -1,13 +1,13 @@
 
 from sqlalchemy import (
     Column,
-    Integer,
-    String,
-    ForeignKey,
-    Numeric,
     Date,
     DateTime,
-    func
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    func,
 )
 from sqlalchemy.orm import relationship
 

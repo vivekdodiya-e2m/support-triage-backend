@@ -1,7 +1,8 @@
 
-from pydantic import BaseModel, Field
-from typing import Literal, Optional
 from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field
 
 
 class ConversationCreate(BaseModel):
@@ -18,9 +19,9 @@ class MessageCreate(BaseModel):
 class MessageResponse(BaseModel):
     id: int
     sender_type: str
-    sender_name: Optional[str] = None
+    sender_name: str | None = None
     content: str
-    created_at: Optional[datetime] = None
+    created_at: datetime | None = None
 
 
 class ConversationResponse(BaseModel):
@@ -44,7 +45,7 @@ class AgentResponseSchema(BaseModel):
 class TimelineEvent(BaseModel):
     event_type: str
     id: int
-    created_at: Optional[datetime] = None
+    created_at: datetime | None = None
     data: dict
 
 
@@ -56,7 +57,7 @@ class TicketResponse(BaseModel):
     priority: str
     status: str
     summary: str
-    created_at: Optional[datetime] = None
+    created_at: datetime | None = None
 
 
 class TicketStatusUpdate(BaseModel):
@@ -86,10 +87,10 @@ class SignupRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     email: str = Field(min_length=3, max_length=160)
     company: str = Field(default="Individual", max_length=160)
-    phone: Optional[str] = None
+    phone: str | None = None
     password: str = Field(min_length=1)
 
 
 class ConversationRatingCreate(BaseModel):
     rating: int = Field(ge=1, le=5)
-    feedback: Optional[str] = Field(default=None, max_length=500)
+    feedback: str | None = Field(default=None, max_length=500)
