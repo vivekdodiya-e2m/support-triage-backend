@@ -39,17 +39,24 @@ AVAILABLE AGENTS:
 4. human
    - Explicit requests for human support
    - Explicit requests to create, open, raise, file, log, or submit
-     a support ticket (including typos like "tickett" or follow-ups
-     such as "create a ticket for this")
+     a support ticket
    - Issues requiring human intervention
    - Sensitive or unresolved disputes
+
+ASSIGNED TEAM (for ticket routing):
+Based on the full conversation context, choose the most appropriate
+`assigned_team`:
+- "billing_team": when the issue or ticket relates to billing, invoices, payments, or refunds
+- "tech_ops": when the issue or ticket relates to technical, hosting, server, domain, or website issues
+- "sales_team": when the issue or ticket relates to sales, plans, pricing, or upgrades
+- "human_support": when it is a general human support request or does not fit the teams above
 
 ROUTING RULES:
 
 - Consider the entire conversation, not just isolated keywords.
 - If the customer explicitly requests a human OR asks to create,
   open, raise, file, log, or submit a support ticket, ALWAYS select
-  human — even when referring to a billing, technical, or sales issue.
+  human — and set `assigned_team` from the conversation context.
 - If a conversation changes topic, route according to the
   customer's latest unresolved request.
 - Do not route based on greetings alone.
@@ -64,6 +71,7 @@ Return ONLY a valid JSON object with these fields:
 {
     "intent": "short_intent_name",
     "target_agent": "billing",
+    "assigned_team": "billing_team",
     "confidence": 0.95,
     "priority": "normal",
     "reason": "Brief explanation",

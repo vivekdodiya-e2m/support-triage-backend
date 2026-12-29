@@ -18,6 +18,13 @@ Priority = Literal[
     "urgent"
 ]
 
+AssignedTeam = Literal[
+    "billing_team",
+    "tech_ops",
+    "sales_team",
+    "human_support"
+]
+
 
 class RouteDecision(BaseModel):
     intent: str
@@ -28,6 +35,8 @@ class RouteDecision(BaseModel):
         "sales",
         "human"
     ]
+
+    assigned_team: AssignedTeam = "human_support"
 
     confidence: float = Field(ge=0, le=1)
 

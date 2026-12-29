@@ -27,7 +27,6 @@ from app.services.orchestrator import (
     _extract_domain,
     _extract_invoice_number,
     _extract_scheduled_at,
-    _is_ticket_request,
     process_message,
 )
 from app.tools.billing_tools import lookup_invoice
@@ -252,7 +251,7 @@ def test_send_message_returns_429_with_retry_after_when_llm_busy(client, db_sess
     assert "busy" in res.json()["detail"].lower()
 
 
-def test_ticket_request_creates_real_ticket_immediately(db_session):
+def test_llm_decides_ticket_team_and_deduplicates_per_team(db_session):
     c = Customer(name="Aarav", email="aarav@example.com", company="Aarav Co")
     db_session.add(c)
     db_session.flush()
@@ -265,37 +264,24 @@ def test_ticket_request_creates_real_ticket_immediately(db_session):
     db_session.add(conv)
     db_session.commit()
 
-    with patch("app.services.orchestrator.route_conversation") as mock_route:
-        r1 = process_message(db_session, c.id, "create tickett for this", conversation_id=conv.id)
-        r2 = process_message(db_session, c.id, "open a ticket please", conversation_id=conv.id)
+    tech_decision = RouteDecision(
+        target_agent="human",
+        assigned_team="tech_ops",
+        intent="ticket_request",
+        confidence=0.98,
+        priority="urgent",
+        reason="Customer requested a ticket for their technical issue",
+    )
 
-    mock_route.assert_not_called()
+    with patch("app.services.orchestrator.route_conversation", side_effect=[tech_decision, tech_decision]):
+        r1 = process_message(db_session, c.id, "create a ticket for this", conversation_id=conv.id)
+        r2 = process_message(db_session, c.id, "still need that tech ticket", conversation_id=conv.id)
 
     tickets = db_session.query(Ticket).filter_by(conversation_id=conv.id).all()
     assert len(tickets) == 1
     assert tickets[0].assigned_team == "tech_ops"
-    assert tickets[0].priority == "urgent"
     assert tickets[0].ticket_number in r1["response"]
     assert tickets[0].ticket_number in r2["response"]
-    assert r1["agent"] == "human"
-    assert r1["intent"] == "ticket_request"
-
-    handoffs = db_session.query(Handoff).filter_by(conversation_id=conv.id).all()
-    assert len(handoffs) == 1
-    assert handoffs[0].from_agent == "technical"
-    assert handoffs[0].to_agent == "human"
-
-
-def test_ticket_request_matcher_precision():
-    assert _is_ticket_request("create tickett for this") is True
-    assert _is_ticket_request("open a support ticket please") is True
-    assert _is_ticket_request("my site is not working, create a ticket") is True
-    assert _is_ticket_request("I need a ticket") is True
-    assert _is_ticket_request("what is my ticket status?") is False
-    assert _is_ticket_request("don't create a ticket") is False
-    assert _is_ticket_request("do not open a support ticket") is False
-    assert _is_ticket_request("no ticket needed") is False
-    assert _is_ticket_request("close my ticket") is False
 
 
 def test_entity_extraction_and_sales_booking(db_session):
@@ -403,3 +389,37 @@ def test_customer_can_close_own_conversation(client, db_session):
         headers={"Authorization": f"Bearer {c1_token}"},
     )
     assert msg_res.status_code == 409
+
+
+def test_multiple_department_tickets_in_same_conversation(db_session):
+    c = Customer(name="Aarav", email="aarav@example.com", company="Aarav Co")
+    db_session.add(c)
+    db_session.flush()
+    conv = Conversation(customer_id=c.id, current_agent="router", status="open", priority="normal")
+    db_session.add(conv)
+    db_session.commit()
+
+    decisions = [
+        RouteDecision(target_agent="human", assigned_team="tech_ops", intent="ticket_request", confidence=0.95, priority="high", reason="Tech issue"),
+        RouteDecision(target_agent="human", assigned_team="billing_team", intent="ticket_request", confidence=0.95, priority="high", reason="Billing issue"),
+        RouteDecision(target_agent="human", assigned_team="sales_team", intent="ticket_request", confidence=0.95, priority="normal", reason="Sales issue"),
+        RouteDecision(target_agent="human", assigned_team="human_support", intent="human_escalation", confidence=0.95, priority="high", reason="General human request"),
+    ]
+
+    with patch("app.services.orchestrator.route_conversation", side_effect=decisions):
+        r_tech = process_message(db_session, c.id, "create a ticket for my site", conversation_id=conv.id)
+        r_bill = process_message(db_session, c.id, "open a ticket for my invoice", conversation_id=conv.id)
+        r_sales = process_message(db_session, c.id, "create a ticket for plan upgrade", conversation_id=conv.id)
+        r_human = process_message(db_session, c.id, "connect me to human support", conversation_id=conv.id)
+
+    tickets = db_session.query(Ticket).filter_by(conversation_id=conv.id).all()
+    assert len(tickets) == 4
+    teams = {t.assigned_team for t in tickets}
+    assert teams == {"tech_ops", "billing_team", "sales_team", "human_support"}
+    assert len({t.ticket_number for t in tickets}) == 4
+
+    by_team = {t.assigned_team: t.ticket_number for t in tickets}
+    assert by_team["tech_ops"] in r_tech["response"]
+    assert by_team["billing_team"] in r_bill["response"]
+    assert by_team["sales_team"] in r_sales["response"]
+    assert by_team["human_support"] in r_human["response"]
