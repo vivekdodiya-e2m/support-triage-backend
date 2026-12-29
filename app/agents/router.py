@@ -120,7 +120,7 @@ def route_conversation(
         ],
         response_format={"type": "json_object"},
         temperature=0.1,
-        max_completion_tokens=400
+        max_completion_tokens=1024
     )
 
     if not raw_response:

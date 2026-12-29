@@ -25,7 +25,7 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
 
 NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY")
-NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "meta/llama-3.1-70b-instruct")
+NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-bolt-e4b")
 NVIDIA_BASE_URL = os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1")
 
 if not GROQ_API_KEY and not NVIDIA_API_KEY:
@@ -169,9 +169,10 @@ def _call_provider(
     try:
         response = client.chat.completions.create(**kwargs)
         return response.choices[0].message.content or ""
-    except OpenAIStatusError as exc:
-        # Some NVIDIA open models do not support response_format={"type": "json_object"}
-        if is_nvidia and response_format is not None and exc.status_code == 400:
+    except (GroqStatusError, OpenAIStatusError) as exc:
+        # Retry without response_format if the provider rejects JSON mode
+        # (e.g. Groq 400 json_validate_failed or NVIDIA unsupported json_object).
+        if response_format is not None and exc.status_code == 400:
             kwargs.pop("response_format", None)
             response = client.chat.completions.create(**kwargs)
             return response.choices[0].message.content or ""
