@@ -135,17 +135,19 @@ def test_ticket_status_and_assignment_endpoints(client, db_session):
     assert client.patch(f"/api/tickets/{ticket.id}/status", json={"status": "resolved"}, headers=cust_headers).status_code == 403
     assert client.patch(f"/api/tickets/{ticket.id}/assign", json={"assigned_team": "billing_team"}, headers=cust_headers).status_code == 403
 
-    # Resolve ticket (admin allowed)
+    # Resolve ticket (admin allowed) -> single ticket resolved => conversation becomes human_completed
     res = client.patch(f"/api/tickets/{ticket.id}/status", json={"status": "resolved"}, headers=admin_headers)
     assert res.status_code == 200
     assert res.json()["status"] == "resolved"
     assert res.json()["resolved_at"] is not None
+    assert res.json()["conversation_status"] == "human_completed"
 
-    # Reopen ticket (admin allowed)
+    # Reopen ticket (admin allowed) -> conversation returns to open
     res = client.patch(f"/api/tickets/{ticket.id}/status", json={"status": "open"}, headers=admin_headers)
     assert res.status_code == 200
     assert res.json()["status"] == "open"
     assert res.json()["resolved_at"] is None
+    assert res.json()["conversation_status"] == "open"
 
     # Invalid status
     res = client.patch(f"/api/tickets/{ticket.id}/status", json={"status": "closed"}, headers=admin_headers)
@@ -423,3 +425,47 @@ def test_multiple_department_tickets_in_same_conversation(db_session):
     assert by_team["billing_team"] in r_bill["response"]
     assert by_team["sales_team"] in r_sales["response"]
     assert by_team["human_support"] in r_human["response"]
+
+
+def test_conversation_becomes_human_completed_only_when_all_tickets_resolved(client, db_session):
+    c = Customer(name="Aarav", email="aarav@example.com", company="Aarav Co")
+    db_session.add(c)
+    db_session.flush()
+    conv = Conversation(customer_id=c.id, current_agent="human", status="open", priority="high")
+    db_session.add(conv)
+    db_session.flush()
+
+    t1 = Ticket(
+        ticket_number="TKT-MULTI01",
+        conversation_id=conv.id,
+        assigned_team="tech_ops",
+        priority="high",
+        status="open",
+        summary="Tech issue",
+    )
+    t2 = Ticket(
+        ticket_number="TKT-MULTI02",
+        conversation_id=conv.id,
+        assigned_team="billing_team",
+        priority="high",
+        status="open",
+        summary="Billing issue",
+    )
+    db_session.add_all([t1, t2])
+    db_session.commit()
+
+    admin_token = client.post(
+        "/api/auth/login",
+        json={"email": "admin@supportflow.test", "password": "pw", "role": "admin"},
+    ).json()["access_token"]
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    # Resolve first ticket -> t2 is still open, so conversation remains open
+    r1 = client.patch(f"/api/tickets/{t1.id}/status", json={"status": "resolved"}, headers=headers)
+    assert r1.status_code == 200
+    assert r1.json()["conversation_status"] == "open"
+
+    # Resolve second ticket -> all tickets resolved, so conversation turns human_completed
+    r2 = client.patch(f"/api/tickets/{t2.id}/status", json={"status": "resolved"}, headers=headers)
+    assert r2.status_code == 200
+    assert r2.json()["conversation_status"] == "human_completed"

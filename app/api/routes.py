@@ -532,6 +532,23 @@ def update_ticket_status(
         else None
     )
 
+    conversation = db.query(Conversation).filter_by(id=ticket.conversation_id).first()
+    if conversation:
+        if payload.status == "resolved":
+            remaining_open = (
+                db.query(Ticket)
+                .filter(
+                    Ticket.conversation_id == ticket.conversation_id,
+                    Ticket.status == "open",
+                    Ticket.id != ticket.id,
+                )
+                .count()
+            )
+            if remaining_open == 0:
+                conversation.status = "human_completed"
+        elif conversation.status == "human_completed":
+            conversation.status = "open"
+
     try:
         db.commit()
         db.refresh(ticket)
@@ -539,6 +556,7 @@ def update_ticket_status(
             "id": ticket.id,
             "ticket_number": ticket.ticket_number,
             "conversation_id": ticket.conversation_id,
+            "conversation_status": conversation.status if conversation else None,
             "assigned_team": ticket.assigned_team,
             "priority": ticket.priority,
             "status": ticket.status,
