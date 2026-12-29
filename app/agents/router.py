@@ -54,13 +54,20 @@ Based on the full conversation context, choose the most appropriate
 ROUTING RULES:
 
 - Consider the entire conversation, not just isolated keywords.
-- If the customer explicitly requests a human OR asks to create,
-  open, raise, file, log, or submit a support ticket, ALWAYS select
-  human — and set `assigned_team` from the conversation context.
+- CRITICAL: Whenever the customer asks for a ticket (e.g. creating,
+  opening, raising, requesting a new ticket) OR explicitly requests
+  human support — even if they mention sales, billing, or technical
+  topics in the same message — you MUST set:
+    - "target_agent": "human"
+    - "create_ticket": true
+    - "assigned_team": the matching team ("sales_team", "billing_team",
+      "tech_ops", or "human_support") based on context.
+  Never send a ticket-creation request to "sales", "billing", or
+  "technical", because only "human" can actually create a ticket.
 - If a conversation changes topic, route according to the
   customer's latest unresolved request.
 - Do not route based on greetings alone.
-- Choose the most appropriate specialist.
+- Choose the most appropriate specialist when no ticket/human is requested.
 - Use urgent priority for critical service disruptions.
 - Use high priority for significant unresolved issues.
 - Otherwise use normal priority.
@@ -72,6 +79,7 @@ Return ONLY a valid JSON object with these fields:
     "intent": "short_intent_name",
     "target_agent": "billing",
     "assigned_team": "billing_team",
+    "create_ticket": false,
     "confidence": 0.95,
     "priority": "normal",
     "reason": "Brief explanation",

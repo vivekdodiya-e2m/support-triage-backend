@@ -180,7 +180,7 @@ def process_message(
             conversation_history=history
         )
 
-        target_agent = decision.target_agent
+        target_agent = "human" if decision.create_ticket else decision.target_agent
         previous_agent = conversation.current_agent
 
         conversation.priority = decision.priority

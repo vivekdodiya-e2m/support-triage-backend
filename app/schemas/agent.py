@@ -38,6 +38,8 @@ class RouteDecision(BaseModel):
 
     assigned_team: AssignedTeam = "human_support"
 
+    create_ticket: bool = False
+
     confidence: float = Field(ge=0, le=1)
 
     priority: Priority = "normal"
