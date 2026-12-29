@@ -216,6 +216,7 @@ def test_call_chat_completion_retries_on_rate_limit():
     )
 
     with (
+        patch("app.services.groq_client.nvidia_client", None),
         patch("app.services.groq_client.groq_client.chat.completions.create", side_effect=[rate_err, ok_resp]) as mock_create,
         patch("app.services.groq_client.time.sleep") as mock_sleep,
     ):
@@ -224,6 +225,32 @@ def test_call_chat_completion_retries_on_rate_limit():
     assert output == "Recovered response"
     assert mock_create.call_count == 2
     mock_sleep.assert_called_once_with(1.0)
+
+
+def test_call_chat_completion_failover_groq_to_nvidia_on_rate_limit():
+    req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    resp = httpx.Response(429, headers={"retry-after": "5"}, request=req)
+    rate_err = RateLimitError("Rate limit exceeded", response=resp, body=None)
+    nvidia_resp = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="NVIDIA fallback response"))]
+    )
+
+    fake_nvidia = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(create=lambda **_kwargs: nvidia_resp)
+        )
+    )
+
+    with (
+        patch("app.services.groq_client.nvidia_client", fake_nvidia),
+        patch("app.services.groq_client.groq_client.chat.completions.create", side_effect=rate_err) as mock_groq,
+        patch("app.services.groq_client.time.sleep") as mock_sleep,
+    ):
+        output = call_chat_completion([{"role": "user", "content": "hi"}], max_attempts=3)
+
+    assert output == "NVIDIA fallback response"
+    assert mock_groq.call_count == 1
+    mock_sleep.assert_not_called()
 
 
 def test_send_message_returns_429_with_retry_after_when_llm_busy(client, db_session):

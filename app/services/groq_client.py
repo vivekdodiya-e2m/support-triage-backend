@@ -5,39 +5,56 @@ from typing import Any
 
 from dotenv import load_dotenv
 from groq import (
-    APIConnectionError,
-    APIStatusError,
-    APITimeoutError,
+    APIConnectionError as GroqConnectionError,
+    APIStatusError as GroqStatusError,
+    APITimeoutError as GroqTimeoutError,
     Groq,
-    RateLimitError,
+    RateLimitError as GroqRateLimitError,
+)
+from openai import (
+    APIConnectionError as OpenAIConnectionError,
+    APIStatusError as OpenAIStatusError,
+    APITimeoutError as OpenAITimeoutError,
+    OpenAI,
+    RateLimitError as OpenAIRateLimitError,
 )
 
 # Load backend environment variables
 load_dotenv()
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
 
-if not GROQ_API_KEY:
+NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY")
+NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "meta/llama-3.1-70b-instruct")
+NVIDIA_BASE_URL = os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1")
+
+if not GROQ_API_KEY and not NVIDIA_API_KEY:
     raise RuntimeError(
-        "GROQ_API_KEY is missing. Check your backend .env file."
+        "Either GROQ_API_KEY or NVIDIA_API_KEY must be set in your backend .env."
     )
 
-# Use a configurable model
-GROQ_MODEL = os.getenv(
-    "GROQ_MODEL",
-    "openai/gpt-oss-20b"
+# Disable implicit SDK retries so our retry/failover loop controls cooldowns.
+groq_client = (
+    Groq(api_key=GROQ_API_KEY, timeout=30.0, max_retries=0)
+    if GROQ_API_KEY
+    else None
 )
 
-# Disable implicit SDK retries so our retry loop controls Retry-After cooldowns.
-groq_client = Groq(
-    api_key=GROQ_API_KEY,
-    timeout=30.0,
-    max_retries=0
+nvidia_client = (
+    OpenAI(
+        base_url=NVIDIA_BASE_URL,
+        api_key=NVIDIA_API_KEY,
+        timeout=30.0,
+        max_retries=0,
+    )
+    if NVIDIA_API_KEY
+    else None
 )
 
 
 class LLMServiceBusyError(Exception):
-    """Raised when the LLM provider is rate-limited or temporarily unavailable."""
+    """Raised when all configured LLM providers are rate-limited or unavailable."""
 
     def __init__(
         self,
@@ -52,7 +69,7 @@ class LLMServiceBusyError(Exception):
 
 
 def _extract_retry_after(exc: Exception, default: float = 2.0) -> float:
-    """Extract Retry-After delay from HTTP headers or Groq error text."""
+    """Extract Retry-After delay from HTTP headers or error text."""
     delay: float | None = None
 
     response = getattr(exc, "response", None)
@@ -78,8 +95,42 @@ def _extract_retry_after(exc: Exception, default: float = 2.0) -> float:
     if delay is None:
         delay = default
 
-    # Keep waits bounded so HTTP workers never hang indefinitely.
     return max(1.0, min(delay, 25.0))
+
+
+def _call_provider(
+    client: Any,
+    model: str,
+    messages: list[dict[str, Any]],
+    *,
+    temperature: float | None,
+    max_completion_tokens: int,
+    response_format: dict[str, Any] | None,
+    is_nvidia: bool = False,
+) -> str:
+    kwargs: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+    }
+    if is_nvidia:
+        kwargs["max_tokens"] = max_completion_tokens
+    else:
+        kwargs["max_completion_tokens"] = max_completion_tokens
+    if temperature is not None:
+        kwargs["temperature"] = temperature
+    if response_format is not None:
+        kwargs["response_format"] = response_format
+
+    try:
+        response = client.chat.completions.create(**kwargs)
+        return response.choices[0].message.content or ""
+    except OpenAIStatusError as exc:
+        # Some NVIDIA open models do not support response_format={"type": "json_object"}
+        if is_nvidia and response_format is not None and exc.status_code == 400:
+            kwargs.pop("response_format", None)
+            response = client.chat.completions.create(**kwargs)
+            return response.choices[0].message.content or ""
+        raise
 
 
 def call_chat_completion(
@@ -91,63 +142,83 @@ def call_chat_completion(
     max_attempts: int = 3,
 ) -> str:
     """
-    Call Groq chat completions with controlled retry & cooldown handling
-    for rate limits (429), timeouts, connection issues, and 5xx errors.
+    Call primary LLM (Groq) and automatically fail over to NVIDIA NIM
+    on rate-limit (429), timeout, connection, or 5xx errors.
     """
-    kwargs: dict[str, Any] = {
-        "model": GROQ_MODEL,
-        "messages": messages,
-        "max_completion_tokens": max_completion_tokens,
-    }
-    if temperature is not None:
-        kwargs["temperature"] = temperature
-    if response_format is not None:
-        kwargs["response_format"] = response_format
+    providers: list[tuple[str, Any, str, bool]] = []
+    if groq_client is not None:
+        providers.append(("groq", groq_client, GROQ_MODEL, False))
+    if nvidia_client is not None:
+        providers.append(("nvidia", nvidia_client, NVIDIA_MODEL, True))
 
-    for attempt in range(max_attempts):
-        try:
-            response = groq_client.chat.completions.create(**kwargs)
-            return response.choices[0].message.content or ""
+    last_exc: Exception | None = None
+    last_retry_after = 3
+    last_status = 429
 
-        except RateLimitError as exc:
-            retry_after = _extract_retry_after(exc, default=2.0 * (attempt + 1))
-            if attempt == max_attempts - 1:
-                raise LLMServiceBusyError(
-                    message=(
-                        "AI support is currently experiencing high demand. "
-                        f"Please wait {round(retry_after)}s and try again."
-                    ),
-                    retry_after=round(retry_after),
-                    status_code=429,
-                ) from exc
-            time.sleep(retry_after)
+    for idx, (_name, client, model, is_nvidia) in enumerate(providers):
+        has_fallback = idx < len(providers) - 1
+        attempts = 1 if has_fallback else max_attempts
 
-        except (APITimeoutError, APIConnectionError) as exc:
-            backoff = min(2.0 ** attempt, 8.0)
-            if attempt == max_attempts - 1:
-                raise LLMServiceBusyError(
-                    message="AI support timed out while responding. Please try again.",
-                    retry_after=int(backoff),
-                    status_code=503,
-                ) from exc
-            time.sleep(backoff)
+        for attempt in range(attempts):
+            try:
+                return _call_provider(
+                    client,
+                    model,
+                    messages,
+                    temperature=temperature,
+                    max_completion_tokens=max_completion_tokens,
+                    response_format=response_format,
+                    is_nvidia=is_nvidia,
+                )
 
-        except APIStatusError as exc:
-            if exc.status_code >= 500 or exc.status_code == 429:
+            except (GroqRateLimitError, OpenAIRateLimitError) as exc:
+                last_exc = exc
                 retry_after = _extract_retry_after(exc, default=2.0 * (attempt + 1))
-                if attempt == max_attempts - 1:
-                    raise LLMServiceBusyError(
-                        message="AI support is temporarily busy. Please try again shortly.",
-                        retry_after=round(retry_after),
-                        status_code=429 if exc.status_code == 429 else 503,
-                    ) from exc
-                time.sleep(retry_after)
-            else:
-                raise
+                last_retry_after = int(round(retry_after))
+                last_status = 429
+                if has_fallback:
+                    break
+                if attempt < attempts - 1:
+                    time.sleep(retry_after)
 
-    raise LLMServiceBusyError()
+            except (
+                GroqTimeoutError,
+                GroqConnectionError,
+                OpenAITimeoutError,
+                OpenAIConnectionError,
+            ) as exc:
+                last_exc = exc
+                backoff = min(2.0 ** attempt, 8.0)
+                last_retry_after = int(backoff)
+                last_status = 503
+                if has_fallback:
+                    break
+                if attempt < attempts - 1:
+                    time.sleep(backoff)
+
+            except (GroqStatusError, OpenAIStatusError) as exc:
+                if exc.status_code >= 500 or exc.status_code == 429:
+                    last_exc = exc
+                    retry_after = _extract_retry_after(exc, default=2.0 * (attempt + 1))
+                    last_retry_after = int(round(retry_after))
+                    last_status = 429 if exc.status_code == 429 else 503
+                    if has_fallback:
+                        break
+                    if attempt < attempts - 1:
+                        time.sleep(retry_after)
+                else:
+                    raise
+
+    raise LLMServiceBusyError(
+        message=(
+            "AI support is currently experiencing high demand. "
+            f"Please wait {last_retry_after}s and try again."
+        ),
+        retry_after=last_retry_after,
+        status_code=last_status,
+    ) from last_exc
 
 
 def generate_response(messages: list[dict]) -> str:
-    """Send messages to Groq and return the assistant response."""
+    """Send messages to the configured LLM provider(s) and return the response."""
     return call_chat_completion(messages=messages, max_completion_tokens=300)

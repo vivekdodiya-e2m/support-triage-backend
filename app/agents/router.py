@@ -127,7 +127,14 @@ def route_conversation(
         raise ValueError("Router received an empty LLM response")
 
     try:
-        decision_data = json.loads(raw_response)
+        cleaned = raw_response.strip()
+        if cleaned.startswith("```"):
+            cleaned = cleaned.split("\n", 1)[-1]
+            if cleaned.endswith("```"):
+                cleaned = cleaned[:-3]
+            cleaned = cleaned.strip()
+
+        decision_data = json.loads(cleaned)
 
         decision = RouteDecision.model_validate(
             decision_data
