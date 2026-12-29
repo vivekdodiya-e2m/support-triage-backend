@@ -130,9 +130,7 @@ def route_conversation(
         cleaned = raw_response.strip()
         if cleaned.startswith("```"):
             cleaned = cleaned.split("\n", 1)[-1]
-            if cleaned.endswith("```"):
-                cleaned = cleaned[:-3]
-            cleaned = cleaned.strip()
+            cleaned = cleaned.removesuffix("```").strip()
 
         decision_data = json.loads(cleaned)
 
