@@ -1,40 +1,27 @@
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
 from sqlalchemy.exc import SQLAlchemyError
-
-from app.database import get_db
-
-from app.models import (
-    Customer,
-    Conversation,
-    Message,
-    Handoff,
-    Ticket
-)
+from sqlalchemy.orm import Session
 
 from app.api.schemas import (
-    ConversationCreate,
-    MessageCreate,
     AgentResponseSchema,
-    TicketStatusUpdate,
+    ConversationCreate,
+    ConversationRatingCreate,
+    LoginRequest,
+    MessageCreate,
+    SignupRequest,
     TicketAssignUpdate,
     TicketPriorityUpdate,
-    LoginRequest,
-    SignupRequest,
-    ConversationRatingCreate
+    TicketStatusUpdate,
 )
-
-from app.services.auth import (
-    create_access_token,
-    get_current_user,
-    require_roles
-)
-
+from app.database import get_db
+from app.models import Conversation, Customer, Handoff, Message, Ticket
+from app.services.auth import create_access_token, get_current_user, require_roles
 from app.services.groq_client import LLMServiceBusyError
 from app.services.orchestrator import process_message
-
 
 router = APIRouter(prefix="/api", tags=["Support API"])
 
@@ -46,7 +33,7 @@ router = APIRouter(prefix="/api", tags=["Support API"])
 @router.post("/auth/signup")
 def signup(
     payload: SignupRequest,
-    db: Session = Depends(get_db)
+    db: Annotated[Session, Depends(get_db)],
 ):
     existing = db.query(Customer).filter_by(email=payload.email).first()
     if existing:
@@ -90,7 +77,7 @@ def signup(
 @router.post("/auth/login")
 def login(
     payload: LoginRequest,
-    db: Session = Depends(get_db)
+    db: Annotated[Session, Depends(get_db)],
 ):
     if payload.role == "customer":
         customer = db.query(Customer).filter_by(email=payload.email).first()
@@ -122,7 +109,9 @@ def login(
 
 
 @router.get("/auth/me")
-def get_me(current_user: dict = Depends(get_current_user)):
+def get_me(
+    current_user: Annotated[dict, Depends(get_current_user)],
+):
     return current_user
 
 
@@ -133,8 +122,11 @@ def get_me(current_user: dict = Depends(get_current_user)):
 @router.post("/conversations")
 def create_conversation(
     payload: ConversationCreate,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(require_roles("customer", "admin"))
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[
+        dict,
+        Depends(require_roles("customer", "admin")),
+    ],
 ):
     if (
         current_user["role"] == "customer"
@@ -191,9 +183,9 @@ def create_conversation(
 
 @router.get("/conversations")
 def list_conversations(
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[dict, Depends(require_roles("admin"))],
     status: str | None = None,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(require_roles("admin"))
 ):
     query = (
         db.query(Conversation, Customer)
@@ -238,8 +230,11 @@ def list_conversations(
 def send_message(
     conversation_id: int,
     payload: MessageCreate,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(require_roles("customer", "admin"))
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[
+        dict,
+        Depends(require_roles("customer", "admin")),
+    ],
 ):
 
     conversation = db.query(Conversation).filter_by(
@@ -314,7 +309,7 @@ def send_message(
 @router.get("/conversations/{conversation_id}")
 def get_conversation(
     conversation_id: int,
-    db: Session = Depends(get_db)
+    db: Annotated[Session, Depends(get_db)],
 ):
 
     conversation = db.query(Conversation).filter_by(
@@ -344,8 +339,11 @@ def get_conversation(
 @router.get("/conversations/{conversation_id}/timeline")
 def get_conversation_timeline(
     conversation_id: int,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(require_roles("customer", "admin"))
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[
+        dict,
+        Depends(require_roles("customer", "admin")),
+    ],
 ):
 
     conversation = db.query(Conversation).filter_by(
@@ -425,11 +423,11 @@ def get_conversation_timeline(
 
 @router.get("/tickets")
 def list_tickets(
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[dict, Depends(require_roles("admin"))],
     status: str | None = None,
     priority: str | None = None,
     assigned_team: str | None = None,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(require_roles("admin"))
 ):
 
     query = (
@@ -479,8 +477,8 @@ def list_tickets(
 
 @router.get("/handoffs")
 def list_handoffs(
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(require_roles("admin"))
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[dict, Depends(require_roles("admin"))],
 ):
     rows = (
         db.query(Handoff, Customer)
@@ -516,8 +514,8 @@ def list_handoffs(
 def update_ticket_status(
     ticket_id: int,
     payload: TicketStatusUpdate,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(require_roles("admin"))
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[dict, Depends(require_roles("admin"))],
 ):
     ticket = db.query(Ticket).filter_by(id=ticket_id).first()
 
@@ -529,7 +527,7 @@ def update_ticket_status(
 
     ticket.status = payload.status
     ticket.resolved_at = (
-        datetime.now(timezone.utc)
+        datetime.now(UTC)
         if payload.status == "resolved"
         else None
     )
@@ -564,8 +562,8 @@ def update_ticket_status(
 def assign_ticket(
     ticket_id: int,
     payload: TicketAssignUpdate,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(require_roles("admin"))
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[dict, Depends(require_roles("admin"))],
 ):
     ticket = db.query(Ticket).filter_by(id=ticket_id).first()
 
@@ -607,8 +605,8 @@ def assign_ticket(
 def update_ticket_priority(
     ticket_id: int,
     payload: TicketPriorityUpdate,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(require_roles("admin"))
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[dict, Depends(require_roles("admin"))],
 ):
     ticket = db.query(Ticket).filter_by(id=ticket_id).first()
 
@@ -650,8 +648,11 @@ def update_ticket_priority(
 def rate_conversation(
     conversation_id: int,
     payload: ConversationRatingCreate,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(require_roles("customer", "admin"))
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[
+        dict,
+        Depends(require_roles("customer", "admin")),
+    ],
 ):
     conversation = db.query(Conversation).filter_by(id=conversation_id).first()
 
@@ -696,8 +697,11 @@ def rate_conversation(
 @router.post("/conversations/{conversation_id}/close")
 def close_conversation(
     conversation_id: int,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(require_roles("customer", "admin"))
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[
+        dict,
+        Depends(require_roles("customer", "admin")),
+    ],
 ):
     conversation = db.query(Conversation).filter_by(id=conversation_id).first()
 

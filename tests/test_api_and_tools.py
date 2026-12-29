@@ -12,7 +12,15 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
 from app.main import app
-from app.models import CallBooking, Conversation, Customer, Handoff, Invoice, Site, Ticket
+from app.models import (
+    CallBooking,
+    Conversation,
+    Customer,
+    Handoff,
+    Invoice,
+    Site,
+    Ticket,
+)
 from app.schemas.agent import RouteDecision
 from app.services.groq_client import LLMServiceBusyError, call_chat_completion
 from app.services.orchestrator import (

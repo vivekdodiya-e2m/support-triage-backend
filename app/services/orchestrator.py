@@ -1,23 +1,15 @@
 
-from datetime import datetime, timedelta, timezone
 import re
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
-from app.models import (
-    Customer,
-    Conversation,
-    Message,
-    Handoff,
-    Ticket
-)
-
-from app.agents.router import route_conversation
 from app.agents.billing import billing_agent
-from app.agents.technical import technical_agent
+from app.agents.router import route_conversation
 from app.agents.sales import sales_agent
-
+from app.agents.technical import technical_agent
+from app.models import Conversation, Customer, Handoff, Message, Ticket
 
 GREETING_PATTERN = re.compile(
     r"^\s*(?:h+i+|h+e+y+|h+e+l+l+o+|yo+|sup|good\s+(?:morning|afternoon|evening)|thanks?(?:\s+you)?|thank\s+you|ok+a*y*|bye+)[\s!.?]*$",
@@ -77,7 +69,7 @@ def _extract_scheduled_at(text: str) -> datetime | None:
         try:
             dt = datetime.fromisoformat(raw)
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
+                dt = dt.replace(tzinfo=UTC)
             return dt
         except ValueError:
             pass
@@ -92,7 +84,7 @@ def _extract_scheduled_at(text: str) -> datetime | None:
         elif ampm == "am" and hour == 12:
             hour = 0
         if 0 <= hour <= 23 and 0 <= minute <= 59:
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             target = (now + timedelta(days=1)).replace(
                 hour=hour, minute=minute, second=0, microsecond=0
             )

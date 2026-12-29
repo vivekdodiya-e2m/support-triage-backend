@@ -3,10 +3,8 @@ import json
 
 from pydantic import ValidationError
 
-from app.services.groq_client import call_chat_completion
-
 from app.schemas.agent import RouteDecision
-
+from app.services.groq_client import call_chat_completion
 
 ROUTER_SYSTEM_PROMPT = """
 You are the Router Agent for a hosting and website maintenance

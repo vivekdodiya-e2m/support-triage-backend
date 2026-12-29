@@ -115,9 +115,9 @@ def call_chat_completion(
                 raise LLMServiceBusyError(
                     message=(
                         "AI support is currently experiencing high demand. "
-                        f"Please wait {int(round(retry_after))}s and try again."
+                        f"Please wait {round(retry_after)}s and try again."
                     ),
-                    retry_after=int(round(retry_after)),
+                    retry_after=round(retry_after),
                     status_code=429,
                 ) from exc
             time.sleep(retry_after)
@@ -138,7 +138,7 @@ def call_chat_completion(
                 if attempt == max_attempts - 1:
                     raise LLMServiceBusyError(
                         message="AI support is temporarily busy. Please try again shortly.",
-                        retry_after=int(round(retry_after)),
+                        retry_after=round(retry_after),
                         status_code=429 if exc.status_code == 429 else 503,
                     ) from exc
                 time.sleep(retry_after)

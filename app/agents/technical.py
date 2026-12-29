@@ -3,9 +3,8 @@ import json
 
 from sqlalchemy.orm import Session
 
-from app.tools.technical_tools import check_site_status
 from app.services.groq_client import call_chat_completion
-
+from app.tools.technical_tools import check_site_status
 
 TECHNICAL_SYSTEM_PROMPT = """
 You are the Technical Support Specialist for a hosting

@@ -5,11 +5,7 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 
 from app.services.groq_client import call_chat_completion
-from app.tools.sales_tools import (
-    get_hosting_plans,
-    book_sales_call
-)
-
+from app.tools.sales_tools import book_sales_call, get_hosting_plans
 
 SALES_SYSTEM_PROMPT = """
 You are the Sales Specialist for a hosting and
